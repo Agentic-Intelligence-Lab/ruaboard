@@ -42,6 +42,7 @@ from tensorboard.plugins.profile_redirect import profile_redirect_plugin
 from tensorboard.plugins.scalar import scalars_plugin
 from tensorboard.plugins.text import text_plugin
 from tensorboard.plugins.mesh import mesh_plugin
+from tensorboard.plugins.ruaboard import plugin as ruaboard_plugin
 from tensorboard.plugins.wit_redirect import wit_redirect_plugin
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 # ordering of tabs in TensorBoard's GUI.
 _PLUGINS = [
     core_plugin.CorePluginLoader(include_debug_info=True),
+    ruaboard_plugin.RUABoardPluginLoader,
     metrics_plugin.MetricsPlugin,
     scalars_plugin.ScalarsPlugin,
     custom_scalars_plugin.CustomScalarsPlugin,
@@ -80,7 +82,14 @@ def get_plugins():
     Returns:
       The list of default first-party plugins.
     """
-    return get_static_plugins() + get_dynamic_plugins()
+    static = get_static_plugins()
+    seen = {p if isinstance(p, type) else type(p) for p in static}
+    dynamic = [
+        p
+        for p in get_dynamic_plugins()
+        if (p if isinstance(p, type) else type(p)) not in seen
+    ]
+    return static + dynamic
 
 
 def get_static_plugins():

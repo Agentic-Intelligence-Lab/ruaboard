@@ -19,7 +19,10 @@ from importlib import metadata
 from packaging import version
 import threading
 
-from bleach.sanitizer import Cleaner
+try:
+    from bleach.sanitizer import Cleaner
+except ImportError:
+    from tensorboard._vendor.bleach.sanitizer import Cleaner
 import markdown
 
 from tensorboard import context as _context

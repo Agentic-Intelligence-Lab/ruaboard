@@ -1,0 +1,1339 @@
+/* RUABoard Studio — Clean White + Tech-Black Design (All-English UI) */
+
+:root {
+  --bg-canvas: #f5f6f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f8f9fb;
+  --bg-track: #f1f3f7;
+  --bg-hover: #eef1f6;
+
+  --border-light: #e3e6ed;
+  --border-mid: #cbd2df;
+  --border-active: #111318;
+
+  --text-main: #111318;
+  --text-strong: #1e293b;
+  --text-secondary: #374151;
+  --text-muted: #6b7280;
+
+  --tech-black: #14171f;
+  --tech-exec: #2563eb;
+  --status-ok: #15803d;
+  --status-ok-bg: #f0fdf4;
+  --status-err: #b91c1c;
+  --status-err-bg: #fef2f2;
+
+  --font-sans: "Roboto", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+.rua-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  padding: 10px 16px 12px 16px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+/* Font Awesome Inline SVG Icon Styling */
+.rua-block-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-main);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fa-svg-icon {
+  width: 15px;
+  height: 15px;
+  fill: var(--tech-black);
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+/* Main Two-Column Workspace */
+.rua-workspace {
+  display: grid;
+  grid-template-columns: 56fr 44fr;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 1080px) {
+  .rua-workspace {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
+/* Left Column */
+.rua-left {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 1. Top Row: Two-Row Episode Block + Enriched Two-Row Status Block */
+.rua-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 56fr) minmax(330px, 44fr);
+  gap: 10px;
+  min-height: 84px;
+  flex-shrink: 0;
+}
+
+.rua-episode-block,
+.rua-status-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 10px 14px;
+  min-width: 0;
+  height: 100%;
+}
+
+.rua-top-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.rua-select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  border: 1px solid var(--border-mid);
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 13.5px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rua-select:focus {
+  border-color: var(--tech-black);
+  background: var(--bg-surface);
+}
+
+.rua-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rua-status-health {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  height: 34px;
+  padding: 0 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.rua-status-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 3px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.rua-health-dotsep {
+  color: var(--text-muted);
+  font-weight: 700;
+  user-select: none;
+}
+
+.rua-health-ok {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.rua-health-err {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rua-health-err.has-errors {
+  color: var(--status-err);
+  font-weight: 700;
+}
+
+.rua-status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.rua-status-badge.status-running {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.rua-status-badge.status-running .rua-status-indicator {
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  animation: rua-pulse 1.5s ease-in-out infinite;
+}
+
+.rua-status-badge.status-success {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border: 1px solid #bbf7d0;
+}
+
+.rua-status-badge.status-success .rua-status-indicator {
+  background: var(--status-ok);
+}
+
+.rua-status-badge.status-failure {
+  background: var(--status-err-bg);
+  color: var(--status-err);
+  border: 1px solid #fecaca;
+}
+
+.rua-status-badge.status-failure .rua-status-indicator {
+  background: var(--status-err);
+}
+
+@keyframes rua-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+/* 2. Task Description Module (Left Half-Column) */
+.rua-task-module {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  min-height: 84px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 10px 14px;
+  flex-shrink: 0;
+}
+
+.rua-task-content {
+  min-width: 0;
+}
+
+.rua-task-text {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-main);
+  margin: 0;
+}
+
+/* Generic Left Panel Card */
+.rua-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.rua-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rua-panel-sub {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3-View Camera Grid: Left Wrist | Egocentric | Right Wrist */
+.rua-cam-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.rua-cam-card {
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  cursor: zoom-in;
+  transition: border-color 0.15s ease;
+}
+
+.rua-cam-card:hover {
+  border-color: var(--tech-black);
+}
+
+.rua-cam-labelbar {
+  display: flex;
+  align-items: center;
+  padding: 5px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-light);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.rua-cam-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #111318;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.rua-cam-viewport img,
+.rua-cam-viewport canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.rua-cam-empty {
+  color: #9ca3af;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+/* Geometry Section */
+.rua-geometry-wrap {
+  margin-top: 1px;
+}
+
+.rua-geometry-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 54px;
+  border: 1px dashed var(--border-mid);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.rua-geometry-placeholder strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-main);
+}
+
+.rua-geometry-placeholder span {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.rua-depth-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+/* Multi-Track Execution Timeline */
+.rua-tracks-panel {
+  flex: 0 0 auto;
+}
+
+.rua-timeline-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.rua-playback-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rua-ctrl-btn {
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-mid);
+  border-radius: 5px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.rua-ctrl-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--tech-black);
+}
+
+.rua-ctrl-btn.active {
+  background: var(--tech-black);
+  color: #ffffff;
+  border-color: var(--tech-black);
+}
+
+.rua-multitrack {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-mid);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.rua-mt-row {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.rua-mt-track-row {
+  height: 40px;
+}
+
+.rua-mt-row:last-child {
+  border-bottom: none;
+}
+
+.rua-mt-ruler-row {
+  background: var(--bg-subtle);
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.rua-mt-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 13px;
+  height: 100%;
+  border-right: 1px solid var(--border-light);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+  background: var(--bg-subtle);
+}
+
+.rua-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.dot-think {
+  background: var(--tech-black);
+}
+
+.dot-exec {
+  background: var(--tech-exec);
+}
+
+.rua-mt-ruler {
+  position: relative;
+  height: 26px;
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rua-mt-tick {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.rua-mt-tick.tick-start {
+  left: 6px !important;
+  transform: none;
+}
+
+.rua-mt-tick.tick-end {
+  left: auto !important;
+  right: 8px;
+  transform: none;
+}
+
+.rua-mt-lane {
+  position: relative;
+  height: 40px;
+  width: 100%;
+  background:
+    linear-gradient(90deg, transparent 25%, rgba(148, 163, 184, 0.16) 25%, rgba(148, 163, 184, 0.16) calc(25% + 1px), transparent calc(25% + 1px)),
+    linear-gradient(90deg, transparent 50%, rgba(148, 163, 184, 0.16) 50%, rgba(148, 163, 184, 0.16) calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(90deg, transparent 75%, rgba(148, 163, 184, 0.16) 75%, rgba(148, 163, 184, 0.16) calc(75% + 1px), transparent calc(75% + 1px)),
+    var(--bg-track);
+  overflow: hidden;
+}
+
+.rua-mt-col-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+  cursor: pointer;
+  z-index: 1;
+  transition: background 0.1s ease;
+}
+
+.rua-mt-col-hit:hover {
+  background: rgba(17, 19, 24, 0.05);
+}
+
+.rua-mt-col-hit.selected {
+  background: rgba(37, 99, 235, 0.1);
+  box-shadow: inset 0 0 0 2px var(--tech-black);
+  z-index: 3;
+}
+
+.rua-mt-clip {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  min-width: 4px;
+  border-radius: 4px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.clip-think {
+  background: var(--tech-black);
+}
+
+.clip-exec {
+  background: var(--tech-exec);
+}
+
+.clip-err {
+  background: var(--status-err);
+}
+
+.rua-mt-clip.active {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* Fixed-Region Summary Stats Bar Below Progress Bar (divided by |) */
+.rua-stats-bar {
+  display: grid;
+  grid-template-columns: 1.35fr auto 1.05fr auto 1.05fr auto 0.85fr;
+  align-items: center;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  padding: 9px 12px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+  flex-shrink: 0;
+}
+
+.rua-stat-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 0 4px;
+}
+
+.rua-stat-cell:first-child {
+  justify-content: flex-start;
+}
+
+.rua-stat-cell:last-child {
+  justify-content: flex-end;
+}
+
+.rua-stat-key {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.rua-stat-val {
+  color: var(--text-main);
+  font-weight: 700;
+}
+
+.rua-stat-pct {
+  color: var(--text-secondary);
+  font-weight: 500;
+  font-size: 12.5px;
+}
+
+.rua-stat-sep {
+  color: var(--border-mid);
+  font-weight: 700;
+  user-select: none;
+  padding: 0 2px;
+}
+
+/* Right Column: Model Header + Uniform Compact Card Stream */
+.rua-right {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.rua-model-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.rua-model-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.rua-provider-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border-light);
+  background: var(--bg-subtle);
+}
+
+.rua-provider-icon svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.rua-model-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rua-model-title {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rua-provider-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.rua-model-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+/* Scrollable Uniform Card List */
+.rua-card-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-subtle);
+}
+
+.rua-step-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-left: 3px solid transparent;
+  border-radius: 7px;
+  padding: 10px 12px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.rua-step-card:hover {
+  border-color: var(--border-mid);
+}
+
+.rua-step-card.active {
+  border-color: var(--tech-black);
+  border-left: 3px solid var(--tech-black);
+  box-shadow: 0 2px 8px rgba(17, 19, 24, 0.06);
+}
+
+.rua-step-card.card-err {
+  border-left-color: var(--status-err);
+}
+
+.rua-card-core {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 92px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.rua-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.rua-card-top-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.rua-step-num {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.rua-tool-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  padding: 1px 7px;
+  border-radius: 4px;
+}
+
+.rua-tool-name.tool-py {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.rua-tool-name.tool-py .card-mini-icon {
+  fill: #2563eb;
+}
+
+.rua-tool-name.tool-fn .card-mini-icon {
+  fill: #475569;
+}
+
+.card-mini-icon {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.card-sec-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.detail-head-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.icon-reason {
+  fill: #4f46e5;
+}
+
+.icon-py {
+  fill: #2563eb;
+}
+
+.icon-code {
+  fill: #3b82f6;
+}
+
+.icon-tool {
+  fill: #475569;
+}
+
+.icon-term {
+  fill: #38bdf8;
+}
+
+.icon-term-light {
+  fill: #38bdf8;
+}
+
+.rua-status-dot {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rua-status-dot.ok {
+  color: var(--status-ok);
+}
+
+.rua-status-dot.err {
+  color: var(--status-err);
+}
+
+.rua-card-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rua-card-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.rua-expand-btn {
+  background: transparent;
+  border: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rua-expand-btn:hover {
+  border-color: var(--tech-black);
+  color: var(--text-main);
+}
+
+/* Collapsed Row 2: Reasoning Icon + Clamped Thought */
+.rua-card-reason-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  height: 36px;
+  overflow: hidden;
+}
+
+.rua-card-reason {
+  font-size: 12.5px;
+  line-height: 18px;
+  height: 36px;
+  color: var(--text-main);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+/* Collapsed Row 3: Distinct Mini Code Chip + Mini Terminal Chip */
+.rua-card-preview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+  gap: 6px;
+  height: 22px;
+  align-items: center;
+}
+
+.rua-mini-code {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 7px;
+  background: #f6f8fb;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.rua-mini-code-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #1e293b;
+}
+
+.rua-mini-exec {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 7px;
+  background: #161922;
+  border: 1px solid #262b36;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #e2e8f0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.rua-mini-exec.is-err {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.rua-mini-exec.is-err .icon-term {
+  fill: #dc2626;
+}
+
+.rua-mini-exec-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ====================================================================
+   Expanded Card Sections: 3 Distinct Visual Languages
+   1. Reasoning Callout  |  2. Syntax-Highlighted Code IDE  |  3. Dark Terminal
+   ==================================================================== */
+.rua-card-details {
+  display: none;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light);
+  flex-direction: column;
+  gap: 10px;
+  cursor: auto;
+}
+
+.rua-step-card.expanded .rua-card-details {
+  display: flex;
+}
+
+.rua-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* 1. Reasoning Editorial Callout */
+.rua-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #3730a3;
+}
+
+.rua-reasoning-box {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.58;
+  color: #1e293b;
+  white-space: pre-wrap;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #6366f1;
+  border-radius: 6px;
+  padding: 9px 12px;
+}
+
+/* 2. Python / JSON IDE Code Window */
+.rua-code-window {
+  border: 1px solid #d5dce6;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #fbfcfe;
+}
+
+.rua-code-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #dfe5ef;
+}
+
+.rua-code-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.rua-code-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #1e293b;
+}
+
+.rua-code-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #64748b;
+  background: #ffffff;
+  border: 1px solid #dbe2ec;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.rua-code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.rua-code-copy-btn .card-mini-icon {
+  fill: #475569;
+}
+
+.rua-code-copy-btn:hover {
+  border-color: var(--tech-black);
+  color: var(--text-main);
+}
+
+.rua-code-body {
+  max-height: 260px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.58;
+  color: #1f2328;
+  padding: 6px 0;
+}
+
+.rua-code-line {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.rua-code-line:hover {
+  background: #f1f5f9;
+}
+
+.rua-code-ln {
+  user-select: none;
+  text-align: right;
+  padding-right: 9px;
+  color: #94a3b8;
+  font-size: 11px;
+  border-right: 1px solid #e6ebf2;
+}
+
+.rua-code-src {
+  padding: 0 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Syntax Highlighting Token Palette (GitHub-Light Inspired) */
+.tok-kw {
+  color: #cf222e;
+  font-weight: 600;
+}
+
+.tok-builtin {
+  color: #0550ae;
+  font-weight: 500;
+}
+
+.tok-fn {
+  color: #6f42c1;
+}
+
+.tok-str {
+  color: #116329;
+}
+
+.tok-num {
+  color: #b45309;
+}
+
+.tok-com {
+  color: #6e7781;
+  font-style: italic;
+}
+
+.tok-key {
+  color: #0550ae;
+  font-weight: 600;
+}
+
+/* 3. Execution Carbon-Dark Terminal Console */
+.rua-exec-window {
+  border: 1px solid #262b36;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #13161d;
+}
+
+.rua-exec-window.exec-err {
+  border-color: #ef4444;
+}
+
+.rua-exec-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #1c202a;
+  border-bottom: 1px solid #282e3b;
+}
+
+.rua-exec-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.rua-exec-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #cbd5e1;
+}
+
+.rua-exec-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.rua-exec-badge.badge-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.35);
+}
+
+.rua-exec-badge.badge-err {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.rua-exec-body {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rua-exec-window.exec-err .rua-exec-body {
+  color: #fecaca;
+}
+
+/* Tooltip & Zoom Modal */
+.rua-tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  background: #111318;
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  display: none;
+}
+
+.rua-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 19, 24, 0.65);
+  z-index: 9500;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.rua-modal.open {
+  display: flex;
+}
+
+.rua-modal-box {
+  background: var(--bg-surface);
+  border-radius: 8px;
+  max-width: 960px;
+  width: 100%;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+}
+
+.rua-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-light);
+  font-weight: 600;
+}
+
+.rua-modal-body {
+  padding: 14px;
+  background: #111318;
+  display: flex;
+  justify-content: center;
+}
+
+.rua-modal-body img {
+  max-width: 100%;
+  max-height: 76vh;
+  object-fit: contain;
+}
+
+.rua-empty {
+  margin: auto;
+  text-align: center;
+  color: var(--text-muted);
+  padding: 40px;
+}

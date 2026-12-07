@@ -2,6 +2,10 @@
 /.idea
 .DS_Store
 *.pyc
+__pycache__/
+.pytest_cache/
+/build/
+/dist/
 *.egg-info/
 *.swp
 node_modules
