@@ -1,4 +1,4 @@
-"""Self-contained end-to-end test for RUABoard Writer API and TensorBoard Studio plugin."""
+"""Self-contained tests for painless `RUAWriter`, built-in parsers, and 2-tab layout."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from werkzeug.test import Client
 
-from ruaboard import RUAWriter
+from ruaboard import RUAWriter, SummaryWriter
 from tensorboard import default as tb_default
 from tensorboard import program as tb_program
 from tensorboard.backend import application
@@ -30,52 +30,206 @@ def _make_tb_client(logdir: Path) -> Client:
     return Client(app)
 
 
-def test_ruaboard_studio_plugin_and_writer(tmp_path: Path) -> None:
-    run_dir = tmp_path / "episode_001"
-    rgb = np.zeros((120, 160, 3), dtype=np.uint8)
-    rgb[:, :, 1] = 180
-    depth = np.linspace(0.4, 1.2, 120 * 160, dtype=np.float32).reshape(120, 160)
+def test_painless_api_parsers_and_only_studio_scalars_tabs(tmp_path: Path) -> None:
+    run_dir = tmp_path / "painless_episode"
+    rgb = np.zeros((96, 128, 3), dtype=np.uint8)
+    rgb[:, :, 1] = 200
+    depth = np.linspace(0.3, 1.1, 96 * 128, dtype=np.float32).reshape(96, 128)
 
-    with RUAWriter(
+    # Zero-metadata init (`model` is auto-inferred from the first LLM response!)
+    with SummaryWriter(
         run_dir,
-        model="gpt-5.4-codex",
-        task="stack_bowls",
-        instruction="Stack the three bowls together.",
+        task="Stack the three bowls together.",
+        reasoning_effort="high",
     ) as writer:
-        writer.add_rua_step(
-            1,
-            rgb={"left_wrist": rgb, "egocentric": rgb, "right_wrist": rgb},
-            depth={"egocentric": depth},
-            reasoning="Compute pre-grasp pose and move left arm.",
-            action_name="run_code",
-            action_args={"code": "print(robot.state())"},
-            ok=True,
-            output="{'targets_reached': True}",
-            think_time_s=3.5,
-            exec_time_s=1.2,
+        # Step 1: OpenAI ChatCompletion dict + nested Gym observation + JSON feedback string
+        openai_reply = {
+            "id": "chatcmpl-1",
+            "model": "gpt-5.4-codex",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "reasoning_content": "Move left arm above the first bowl.",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_code",
+                                    "arguments": json.dumps(
+                                        {"code": "res = robot.move(target)\nprint(res)"}
+                                    ),
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 80,
+                "total_tokens": 1280,
+                "completion_tokens_details": {"reasoning_tokens": 30},
+            },
+        }
+        gym_obs = {
+            "cameras": {
+                "left_wrist": {"rgb": rgb},
+                "head": {"rgb": rgb, "depth": depth},
+                "right_wrist": {"rgb": rgb},
+            },
+            "fps": 30.0,
+        }
+        with writer.time_model():
+            pass
+        with writer.time_exec():
+            pass
+        s1 = writer.add_rua_step(
+            observation=gym_obs,
+            model_response=openai_reply,
+            execution='{"ok": true, "output": "{\'targets_reached\': True}"}',
+            model_time_s=2.0,
+            exec_time_s=0.5,
         )
+        assert s1 == 1
 
-    # Before add_episode_result, status should be "running"
-    client = _make_tb_client(tmp_path)
-    r_runs = client.get("/data/plugin/ruaboard/runs")
-    assert r_runs.status_code == 200
-    runs = json.loads(r_runs.get_data(as_text=True))["runs"]
-    assert len(runs) == 1
-    assert runs[0]["status"] == "running"
+        # Step 2: Raw Markdown string (`<think>` + ```python```) + single-image obs + Exception
+        raw_markdown_reply = (
+            "<think>Try grasping the bowl rim.</think>\n"
+            "```python\n"
+            "robot.grasp('left')\n"
+            "```"
+        )
+        s2 = writer.add_rua_step(
+            observation=rgb,
+            model_response=raw_markdown_reply,
+            execution=RuntimeError("IK solver failed"),
+            model_time_s=1.5,
+            exec_time_s=0.2,
+        )
+        assert s2 == 2
 
-    # Finalize episode and verify "success" status + Studio tab first
-    with RUAWriter(run_dir) as writer:
+        # Step 3: Anthropic Message dict (`thinking` + `tool_use`) + Gym 5-tuple execution
+        anthropic_reply = {
+            "model": "gpt-5.4-codex",
+            "content": [
+                {"type": "thinking", "thinking": "Adjust wrist orientation and retry."},
+                {
+                    "type": "tool_use",
+                    "name": "move",
+                    "input": {"targets": [{"arm": "left", "pose": [0, 0, 0.8, 0, 0, 0]}]},
+                },
+            ],
+            "usage": {"input_tokens": 1400, "output_tokens": 60},
+        }
+        gym_step_tuple = (
+            {"feedback": {"ok": True, "stop_reason": "targets_reached"}},
+            1.0,
+            True,
+            False,
+            {},
+        )
+        s3 = writer.add_rua_step(
+            observation={"left": rgb, "front": rgb, "right": rgb},
+            model_response=anthropic_reply,
+            execution=gym_step_tuple,
+            model_time_s=1.8,
+            exec_time_s=0.9,
+        )
+        assert s3 == 3
+
         writer.add_episode_result(success=True, score=100.0)
 
     client = _make_tb_client(tmp_path)
+
+    # 1. Strictly ONLY `ruaboard` (Studio) and `scalars` tabs are enabled!
     plugins = json.loads(client.get("/data/plugins_listing").get_data(as_text=True))
-    assert list(plugins.keys())[0] == "ruaboard"
+    enabled_tabs = [k for k, v in plugins.items() if v.get("enabled")]
+    assert enabled_tabs == ["ruaboard", "scalars"], f"Unexpected active tabs: {enabled_tabs}"
     assert plugins["ruaboard"]["tab_name"] == "Studio"
 
+    # 2. Verify Studio auto-detected model, code, reasoning, and error tracking
     runs = json.loads(client.get("/data/plugin/ruaboard/runs").get_data(as_text=True))["runs"]
+    assert len(runs) == 1
+    assert runs[0]["model"] == "gpt-5.4-codex"
+    assert runs[0]["reasoning_effort"] == "high"
     assert runs[0]["status"] == "success"
+
+    # Official brand vector SVGs are served offline & CSP-safe via /icon
+    icon_resp = client.get("/data/plugin/ruaboard/icon?name=openai")
+    assert icon_resp.status_code == 200
+    assert "image/svg+xml" in icon_resp.content_type
+    assert "<svg" in icon_resp.get_data(as_text=True)
+
     ep = json.loads(
         client.get(f"/data/plugin/ruaboard/episode?run={runs[0]['run_id']}").get_data(as_text=True)
     )
-    assert ep["result"]["status"] == "success"
-    assert len(ep["steps"]) == 1
+    assert ep["meta"]["reasoning_effort"] == "high"
+    assert len(ep["steps"]) == 3
+    assert ep["steps"][0]["llm"]["code"] == "res = robot.move(target)\nprint(res)"
+    assert ep["steps"][1]["llm"]["action_name"] == "run_code"
+    assert ep["steps"][1]["llm"]["reasoning"] == "Try grasping the bowl rim."
+    assert ep["steps"][1]["execution"]["ok"] is False
+    assert "RuntimeError" in ep["steps"][1]["execution"]["error"]
+    assert ep["steps"][2]["llm"]["action_name"] == "move"
+
+    # 3. Verify SCALARS tags belong strictly to `System/*`, `Model/*`, and `Execution/*`
+    scalar_tags_resp = json.loads(
+        client.get("/data/plugin/scalars/tags").get_data(as_text=True)
+    )
+    run_tags = set(scalar_tags_resp[runs[0]["run_id"]].keys())
+    categories = {t.split("/", 1)[0] for t in run_tags}
+    assert categories == {"System", "Model", "Execution"}, f"Unexpected categories: {categories}"
+    assert "System/observation_fps" in run_tags
+    assert "System/exec_latency_s" in run_tags
+    assert "System/tokens_per_sec" in run_tags
+    assert "Model/response_length_chars" in run_tags
+    assert "Model/code_lines" in run_tags
+    assert "Execution/health_rate" in run_tags
+
+
+def test_realtime_live_streaming_running_to_success(tmp_path: Path) -> None:
+    """Verify open RUAWriter flushes steps live (`running` -> step 1 -> step 2 -> `success`)."""
+    run_dir = tmp_path / "live_run"
+    rgb = np.zeros((64, 80, 3), dtype=np.uint8)
+    writer = SummaryWriter(run_dir, task="Stack the three bowls together.", model="gpt-5.4-codex")
+    try:
+        # Step 0: initialized, 0 steps completed -> status == 'running'
+        c0 = _make_tb_client(tmp_path)
+        runs0 = json.loads(c0.get("/data/plugin/ruaboard/runs").get_data(as_text=True))["runs"]
+        assert len(runs0) == 1
+        assert runs0[0]["status"] == "running"
+        assert runs0[0]["decisions"] == 0
+
+        # Live Step 1 arrives while writer is still open
+        writer.add_rua_step(
+            observation=rgb,
+            model_response="```python\nprint(robot.state())\n```",
+            execution="ok",
+            model_time_s=1.2,
+            exec_time_s=0.3,
+        )
+        c1 = _make_tb_client(tmp_path)
+        ep1 = json.loads(c1.get("/data/plugin/ruaboard/episode?run=live_run").get_data(as_text=True))
+        assert ep1["result"]["status"] == "running"
+        assert len(ep1["steps"]) == 1
+
+        # Live Step 2 arrives + episode completes
+        writer.add_rua_step(
+            observation=rgb,
+            model_response="```python\nrobot.move([])\n```",
+            execution="targets_reached",
+            model_time_s=1.5,
+            exec_time_s=0.8,
+        )
+        writer.add_episode_result(success=True)
+        c2 = _make_tb_client(tmp_path)
+        ep2 = json.loads(c2.get("/data/plugin/ruaboard/episode?run=live_run").get_data(as_text=True))
+        assert ep2["result"]["status"] == "success"
+        assert len(ep2["steps"]) == 2
+    finally:
+        writer.close()
+

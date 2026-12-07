@@ -53,7 +53,6 @@ logger = logging.getLogger(__name__)
 _PLUGINS = [
     core_plugin.CorePluginLoader(include_debug_info=True),
     ruaboard_plugin.RUABoardPluginLoader,
-    metrics_plugin.MetricsPlugin,
     scalars_plugin.ScalarsPlugin,
     custom_scalars_plugin.CustomScalarsPlugin,
     images_plugin.ImagesPlugin,

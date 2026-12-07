@@ -20,7 +20,7 @@ setup(
     include_package_data=False,
     package_data={
         "tensorboard": ["webfiles.zip"],
-        "tensorboard.plugins.ruaboard": ["static/*"],
+        "tensorboard.plugins.ruaboard": ["static/*", "static/icons/*"],
         "tensorboard.plugins.projector": [
             "tf_projector_plugin/index.js",
             "tf_projector_plugin/projector_binary.html",

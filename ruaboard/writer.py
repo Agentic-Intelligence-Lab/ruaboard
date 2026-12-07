@@ -1,32 +1,52 @@
-"""RUAWriter: SummaryWriter-compatible structured logger for RUABoard.
+"""RUAWriter: Painless SummaryWriter-compatible logger for Robot-Use Agents.
 
-Provides familiar `.add_scalar()` / `.add_text()` / `.add_image()` methods alongside
-purpose-built `.add_xxx()` APIs for Robot-Use Agents:
+Designed to be as effortless as TensorBoard's `SummaryWriter`:
 
-- `writer.add_episode_meta(...)`
-- `writer.add_cameras(step, rgb={...}, depth={...}, point_queries=[...])`
-- `writer.add_camera_video(camera, video_path_or_array, ...)`
-- `writer.add_llm_turn(step, model=..., reasoning=..., action_name=..., ...)`
-- `writer.add_execution(step, tool_name=..., ok=..., output=..., arms=..., ...)`
-- `writer.add_step_timing(step, think_time_s=..., exec_time_s=...)`
-- `writer.add_rua_step(step, ...)`
-- `writer.add_episode_result(success=..., score=..., ...)`
+```python
+from ruaboard import RUAWriter  # or SummaryWriter
+
+with RUAWriter("runs/exp_01", task="Stack the three bowls together.") as writer:
+    for step in range(1, max_steps + 1):
+        with writer.time_model():
+            reply = client.chat.completions.create(...)
+        with writer.time_exec():
+            obs_next, reward, terminated, truncated, info = env.step(action)
+
+        writer.add_rua_step(
+            step,
+            observation=obs,
+            model_response=reply,
+            execution=obs_next.get("feedback"),
+        )
+        obs = obs_next
+
+    writer.add_episode_result(success=True)
+```
+
+Out of the box, RUABoard generates ONLY two clean tabs:
+1. **STUDIO** — Synchronized multi-view cameras, Tracks timeline, and syntax-highlighted cards.
+2. **SCALARS** — Structured curves automatically grouped into `System/*`, `Model/*`, and `Execution/*`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
-import os
+from pathlib import Path
 import shutil
 import subprocess
 import time
-from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 from PIL import Image
 
+from ruaboard.parsers import (
+    parse_execution,
+    parse_model_response,
+    parse_observation,
+)
 from tensorboard.compat.proto import event_pb2
 from tensorboard.plugins.ruaboard import cleanrua_parser
 from tensorboard.plugins.ruaboard import metadata as rua_metadata
@@ -49,9 +69,7 @@ def _colorize_metric_depth(depth_m: np.ndarray) -> np.ndarray:
     vmax = float(np.percentile(arr[valid], 98))
     if vmax <= vmin + 1e-6:
         vmax = vmin + 1.0
-    # Invert so closer surfaces glow warmer/brighter
     norm = np.clip(1.0 - (arr - vmin) / (vmax - vmin), 0.0, 1.0)
-    # Smooth perceptual ramp (deep navy -> cyan -> emerald -> amber -> coral)
     r = np.clip(1.5 - np.abs(4.0 * norm - 3.0), 0.0, 1.0)
     g = np.clip(1.5 - np.abs(4.0 * norm - 2.0), 0.0, 1.0)
     b = np.clip(1.5 - np.abs(4.0 * norm - 1.0), 0.0, 1.0)
@@ -63,23 +81,25 @@ def _colorize_metric_depth(depth_m: np.ndarray) -> np.ndarray:
 
 
 class RUAWriter:
-    """TensorBoard writer extended with `.add_xxx()` methods for Robot-Use Agents."""
+    """Drop-in `SummaryWriter` replacement with zero-boilerplate RUA step logging."""
 
     def __init__(
         self,
         log_dir: str | Path | None = None,
         *,
-        display_name: str | None = None,
-        model: str | None = None,
-        algorithm: str | None = None,
         task: str | None = None,
         instruction: str | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        display_name: str | None = None,
+        algorithm: str | None = None,
         cameras: list[str] | tuple[str, ...] | None = None,
         has_depth: bool = False,
         step_limit: int = 0,
-        write_tb_images: bool = True,
+        write_tb_images: bool = False,
         tb_image_stride: int = 1,
-        write_custom_scalars: bool = True,
+        write_tb_text: bool = False,
+        write_custom_scalars: bool = False,
         link_existing_media: bool = True,
         flush_secs: int = 10,
         filename_suffix: str = "",
@@ -97,24 +117,35 @@ class RUAWriter:
             flush_secs=flush_secs,
             filename_suffix=filename_suffix,
         )
-        self._write_tb_images = write_tb_images
+        self._write_tb_images = bool(write_tb_images)
         self._tb_image_stride = max(1, int(tb_image_stride))
-        self._link_existing_media = link_existing_media
+        self._write_tb_text = bool(write_tb_text)
+        self._link_existing_media = bool(link_existing_media)
         self._start_walltime = time.time()
+        self._last_step_walltime = self._start_walltime
 
         self._cum_think_s = 0.0
         self._cum_exec_s = 0.0
         self._last_native_steps = 0
         self._max_step = 0
+        self._auto_step = 0
+        self._logged_steps = 0
+        self._cum_errors = 0
+        self._cum_tokens = 0
+        self._cum_reward = 0.0
+        self._pending_model_time_s: float | None = None
+        self._pending_exec_time_s: float | None = None
         self._step_timings: dict[int, dict[str, float]] = {}
 
+        resolved_instruction = instruction if instruction is not None else (task or "")
         self._meta: dict[str, Any] = {
             "display_name": display_name,
             "model": model or "unknown",
+            "reasoning_effort": reasoning_effort,
             "algorithm": algorithm or "rua",
             "paradigm": cleanrua_parser.infer_paradigm(algorithm or ""),
-            "task": task or "unknown",
-            "instruction": instruction or "",
+            "task": task or "task",
+            "instruction": resolved_instruction,
             "cameras": list(cameras or ["left_wrist", "egocentric", "right_wrist"]),
             "has_depth": bool(has_depth),
             "has_depth_images": False,
@@ -128,13 +159,14 @@ class RUAWriter:
                 walltime=self._start_walltime,
             )
 
-        if any([model, algorithm, task, instruction]):
+        if any([display_name, model, reasoning_effort, algorithm, task, instruction]):
             self.add_episode_meta(
                 display_name=display_name,
                 model=model,
+                reasoning_effort=reasoning_effort,
                 algorithm=algorithm,
                 task=task,
-                instruction=instruction,
+                instruction=resolved_instruction,
                 cameras=cameras,
                 has_depth=has_depth,
                 step_limit=step_limit,
@@ -149,6 +181,33 @@ class RUAWriter:
         self._writer.add_event(ev)
 
     # ------------------------------------------------------------------
+    # Lightweight Zero-Variable Timing Context Managers
+    # ------------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def time_model(self) -> Iterator[None]:
+        """Measure LLM/VLM inference latency for the next `add_rua_step()` call."""
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            dt = max(0.0, time.perf_counter() - t0)
+            self._pending_model_time_s = (self._pending_model_time_s or 0.0) + dt
+
+    @contextlib.contextmanager
+    def time_exec(self) -> Iterator[None]:
+        """Measure tool / program / robot execution latency for the next `add_rua_step()` call."""
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            dt = max(0.0, time.perf_counter() - t0)
+            self._pending_exec_time_s = (self._pending_exec_time_s or 0.0) + dt
+
+    # Backward-compatible alias
+    time_code = time_exec
+
+    # ------------------------------------------------------------------
     # Standard TensorBoard SummaryWriter API
     # ------------------------------------------------------------------
 
@@ -159,12 +218,12 @@ class RUAWriter:
         global_step: int | None = None,
         walltime: float | None = None,
     ) -> None:
-        """Write a scalar value just like `torch.utils.tensorboard.SummaryWriter.add_scalar`."""
+        """Write a scalar value just like `SummaryWriter.add_scalar`."""
         if hasattr(scalar_value, "item"):
             scalar_value = scalar_value.item()
         self._add_summary(
             rua_summary.make_scalar_summary(tag, float(scalar_value)),
-            step=int(global_step or 0),
+            step=int(global_step if global_step is not None else self._max_step),
             walltime=walltime,
         )
 
@@ -187,7 +246,7 @@ class RUAWriter:
         global_step: int | None = None,
         walltime: float | None = None,
     ) -> None:
-        """Write a Markdown text summary to TensorBoard's native Text plugin."""
+        """Explicitly write a Markdown text summary to TensorBoard's native Text tab."""
         self._add_summary(
             rua_summary.make_text_summary(tag, str(text_string)),
             step=int(global_step or 0),
@@ -202,7 +261,7 @@ class RUAWriter:
         walltime: float | None = None,
         dataformats: str = "HWC",
     ) -> None:
-        """Write an image summary to TensorBoard's native Images plugin."""
+        """Explicitly write an image summary to TensorBoard's native Images tab."""
         pil_img = self._to_pil_image(img_tensor, is_depth=False, dataformats=dataformats)
         buf = io.BytesIO()
         pil_img.save(buf, format="PNG")
@@ -215,7 +274,385 @@ class RUAWriter:
         )
 
     # ------------------------------------------------------------------
-    # Structured RUABoard `.add_xxx()` APIs
+    # Painless Primary RUA Step Logger (`add_rua_step`)
+    # ------------------------------------------------------------------
+
+    def add_rua_step(
+        self,
+        global_step: int | None = None,
+        *,
+        observation: Any = None,
+        model_response: Any = None,
+        execution: Any = None,
+        model_time_s: float | None = None,
+        exec_time_s: float | None = None,
+        system_metrics: dict[str, float | int] | None = None,
+        walltime: float | None = None,
+        **extra: Any,
+    ) -> int:
+        """Log one complete RUA perceive-think-act cycle with automatic parsing.
+
+        Args:
+            global_step: Step index (`1, 2, ...`). Auto-increments if omitted.
+            observation: Raw Gym `obs` dict (`{"cameras": ...}`), flat `{cam: img}`
+                dict, list of images, or single HWC/PIL/path image.
+            model_response: Raw OpenAI / Anthropic / Gemini / LiteLLM response object
+                or dict, assistant `message` dict, or raw Markdown/code string.
+            execution: Raw tool feedback JSON/dict, stdout string, `Exception`,
+                `CompletedProcess`, or Gym `env.step()` return tuple.
+            model_time_s: Optional LLM inference duration (auto-filled if `with writer.time_model():`
+                was used, or extracted from response metadata / wall-clock delta).
+            exec_time_s: Optional action/robot execution duration (auto-filled if
+                `with writer.time_exec():` was used).
+            code_time_s: Backwards-compatible alias for `exec_time_s`.
+            system_metrics: Optional extra `System/<key>` scalar metrics (e.g. `{"gpu_util": 82}`).
+            walltime: Optional Unix timestamp.
+            **extra: Optional explicit overrides (`rgb`, `depth`, `model`, `reasoning`,
+                `action_name`, `action_args`, `code`, `usage`, `ok`, `output`, `error`,
+                `reward`, `think_time_s`, `exec_time_s`, `fps`, etc.).
+
+        Returns:
+            The resolved `global_step` integer.
+        """
+        now_wt = float(walltime) if walltime is not None else time.time()
+        if global_step is None:
+            if "step" in extra and extra["step"] is not None:
+                step = int(extra.pop("step"))
+            else:
+                self._auto_step = max(self._auto_step, self._max_step) + 1
+                step = self._auto_step
+        else:
+            step = int(global_step)
+            self._auto_step = max(self._auto_step, step)
+
+        # 1. Parse observation, model_response, and execution via built-in parsers
+        p_obs = parse_observation(observation)
+        p_resp = parse_model_response(model_response)
+        p_exec = parse_execution(execution)
+
+        # Merge optional explicit/legacy overrides cleanly
+        rgb = dict(p_obs.rgb)
+        if isinstance(extra.get("rgb"), dict):
+            rgb.update(extra["rgb"])
+        elif extra.get("rgb") is not None:
+            rgb.update(parse_observation(extra["rgb"]).rgb)
+
+        depth = dict(p_obs.depth)
+        for aux_override_key in ("aux", "auxiliary", "depth"):
+            ov = extra.get(aux_override_key)
+            if isinstance(ov, dict):
+                depth.update(ov)
+            elif ov is not None:
+                depth.update(parse_observation({aux_override_key: ov}).depth)
+
+        point_queries = extra.get("point_queries") or p_obs.point_queries
+        depth_errors = extra.get("depth_errors")
+
+        resolved_model = extra.get("model") or p_resp.model
+        resolved_effort = extra.get("reasoning_effort") or p_resp.reasoning_effort
+        meta_updates: dict[str, Any] = {}
+        if resolved_model and self._meta.get("model") in (None, "", "unknown"):
+            meta_updates["model"] = str(resolved_model)
+        if resolved_effort and not self._meta.get("reasoning_effort"):
+            meta_updates["reasoning_effort"] = str(resolved_effort)
+        if meta_updates:
+            self.add_episode_meta(walltime=now_wt, **meta_updates)
+
+        reasoning = extra.get("reasoning") if extra.get("reasoning") is not None else p_resp.reasoning
+        content = extra.get("content") if extra.get("content") is not None else p_resp.content
+        action_name = extra.get("action_name") or p_resp.action_name or p_exec.tool_name or "action"
+        action_args = (
+            extra.get("action_args")
+            if extra.get("action_args") is not None
+            else p_resp.action_args
+        )
+        code = extra.get("code") if extra.get("code") is not None else p_resp.code
+        intent_summary = extra.get("intent_summary")
+
+        usage = dict(p_resp.usage)
+        if isinstance(extra.get("usage"), dict):
+            for k, v in extra["usage"].items():
+                if v is not None:
+                    usage[k] = v
+
+        ok = bool(extra["ok"]) if "ok" in extra and extra["ok"] is not None else p_exec.ok
+        output = extra.get("output") if extra.get("output") is not None else p_exec.output
+        error = extra.get("error") if extra.get("error") is not None else p_exec.error
+        errors = extra.get("errors") if extra.get("errors") is not None else p_exec.errors
+        stop_reason = (
+            extra.get("stop_reason") if extra.get("stop_reason") is not None else p_exec.stop_reason
+        )
+        targets_reached = (
+            extra.get("targets_reached")
+            if extra.get("targets_reached") is not None
+            else p_exec.targets_reached
+        )
+        sub_steps = int(extra["steps"]) if extra.get("steps") is not None else p_exec.steps
+        native_steps = (
+            int(extra["native_steps"])
+            if extra.get("native_steps") is not None
+            else (
+                p_exec.native_steps
+                if p_exec.native_steps is not None
+                else p_obs.frame_index
+            )
+        )
+        start_native_step = extra.get("start_native_step")
+        arms = extra.get("arms") or p_exec.arms or p_obs.arms
+        reward = extra.get("reward") if "reward" in extra else p_exec.reward
+        terminated = (
+            bool(extra["terminated"]) if "terminated" in extra else p_exec.terminated
+        )
+        truncated = bool(extra["truncated"]) if "truncated" in extra else p_exec.truncated
+
+        # 2. Resolve Model vs Exec latency (context managers -> explicit args -> parsed -> wall-clock)
+        pending_m = self._pending_model_time_s
+        pending_c = self._pending_exec_time_s
+        self._pending_model_time_s = None
+        self._pending_exec_time_s = None
+
+        m_time = (
+            model_time_s
+            if model_time_s is not None
+            else (
+                extra.get("think_time_s")
+                if extra.get("think_time_s") is not None
+                else (pending_m if pending_m is not None else p_resp.think_time_s)
+            )
+        )
+        c_time = (
+            exec_time_s
+            if exec_time_s is not None
+            else (
+                extra.get("code_time_s")
+                if extra.get("code_time_s") is not None
+                else (pending_c if pending_c is not None else p_exec.exec_time_s)
+            )
+        )
+
+        wall_delta = max(0.0, now_wt - self._last_step_walltime)
+        self._last_step_walltime = now_wt
+
+        if m_time is None and c_time is None:
+            m_s = wall_delta if model_response is not None else 0.0
+            c_s = 0.0 if model_response is not None else wall_delta
+        elif m_time is None:
+            c_s = max(0.0, float(c_time or 0.0))
+            m_s = max(0.0, wall_delta - c_s) if walltime is None else 0.0
+        elif c_time is None:
+            m_s = max(0.0, float(m_time or 0.0))
+            c_s = max(0.0, wall_delta - m_s) if walltime is None else 0.0
+        else:
+            m_s = max(0.0, float(m_time))
+            c_s = max(0.0, float(c_time))
+
+        prev_frames = self._last_native_steps
+
+        # 3. Write Studio plugin records
+        if rgb or depth or point_queries:
+            self.add_cameras(
+                step,
+                rgb=rgb,
+                depth=depth,
+                point_queries=point_queries,
+                depth_errors=depth_errors,
+                walltime=now_wt,
+            )
+
+        self.add_llm_turn(
+            step,
+            model=resolved_model,
+            reasoning=reasoning,
+            intent_summary=intent_summary,
+            content=content,
+            action_name=action_name,
+            action_args=action_args,
+            code=code,
+            usage=usage,
+            point_queries=point_queries,
+            bridge=extra.get("bridge"),
+            walltime=now_wt,
+            _emit_scalars=False,
+        )
+
+        self.add_execution(
+            step,
+            tool_name=action_name,
+            ok=ok,
+            output=output,
+            error=error,
+            errors=errors,
+            stop_reason=stop_reason,
+            targets_reached=targets_reached,
+            steps=sub_steps,
+            start_native_step=start_native_step,
+            native_steps=native_steps,
+            arms=arms,
+            keypose_log=extra.get("keypose_log"),
+            grippers=extra.get("grippers"),
+            reward=float(reward or 0.0),
+            terminated=terminated,
+            truncated=truncated,
+            walltime=now_wt,
+            _emit_scalars=False,
+        )
+
+        self.add_step_timing(
+            step,
+            think_time_s=m_s,
+            exec_time_s=c_s,
+            walltime=now_wt,
+            _emit_scalars=False,
+        )
+
+        # 4. Emit categorized SCALARS (`System/*`, `Model/*`, `Execution/*`)
+        frame_delta = max(0, self._last_native_steps - prev_frames) or max(0, sub_steps)
+        explicit_fps = extra.get("fps") or p_exec.fps or p_obs.fps
+        self._emit_categorized_scalars(
+            step=step,
+            walltime=now_wt,
+            model_s=m_s,
+            code_s=c_s,
+            reasoning=reasoning,
+            content=content,
+            code=code,
+            action_args=action_args,
+            usage=usage,
+            ok=ok,
+            output=output,
+            error=error,
+            reward=reward,
+            frame_delta=frame_delta,
+            explicit_fps=float(explicit_fps) if explicit_fps is not None else None,
+            system_metrics=system_metrics,
+        )
+        self._writer.flush()
+        return step
+
+    def _emit_categorized_scalars(
+        self,
+        *,
+        step: int,
+        walltime: float,
+        model_s: float,
+        code_s: float,
+        reasoning: str | None,
+        content: str | None,
+        code: str | None,
+        action_args: Any,
+        usage: dict[str, Any],
+        ok: bool,
+        output: str | None,
+        error: str | None,
+        reward: float | None,
+        frame_delta: int = 0,
+        explicit_fps: float | None = None,
+        system_metrics: dict[str, float | int] | None = None,
+    ) -> None:
+        """Write clean categorized scalars under `System/*`, `Model/*`, and `Execution/*`."""
+        self._logged_steps += 1
+        if not ok:
+            self._cum_errors += 1
+
+        step_s = max(0.0, model_s + code_s)
+
+        # ---------------- 1. System/* ----------------
+        self.add_scalar("System/step_latency_s", step_s, step, walltime)
+        self.add_scalar("System/model_latency_s", model_s, step, walltime)
+        self.add_scalar("System/exec_latency_s", code_s, step, walltime)
+        if step_s > 1e-6:
+            self.add_scalar("System/model_time_ratio", model_s / step_s, step, walltime)
+            self.add_scalar(
+                "System/throughput_steps_per_min", 60.0 / step_s, step, walltime
+            )
+
+        if explicit_fps is not None and explicit_fps > 0:
+            self.add_scalar("System/observation_fps", explicit_fps, step, walltime)
+        elif frame_delta > 0 and code_s > 1e-3:
+            self.add_scalar(
+                "System/observation_fps", min(240.0, frame_delta / code_s), step, walltime
+            )
+
+        comp_tok = int(usage.get("completion_tokens") or 0)
+        tot_tok = int(usage.get("total_tokens") or 0)
+        if comp_tok > 0 and model_s > 1e-3:
+            self.add_scalar("System/tokens_per_sec", comp_tok / model_s, step, walltime)
+
+        if system_metrics:
+            for k, v in system_metrics.items():
+                if v is not None:
+                    self.add_scalar(f"System/{k}", float(v), step, walltime)
+
+        # ---------------- 2. Model/* ----------------
+        reason_str = (reasoning or "").strip()
+        content_str = (content or "").strip()
+        if code is None and isinstance(action_args, dict) and isinstance(action_args.get("code"), str):
+            code = action_args["code"]
+        payload_str = (
+            code
+            if code
+            else (
+                json.dumps(action_args, ensure_ascii=False)
+                if isinstance(action_args, dict) and action_args
+                else (str(action_args) if action_args else "")
+            )
+        )
+        resp_len = len(reason_str) + len(payload_str)
+        if content_str and content_str != reason_str:
+            resp_len += len(content_str)
+        code_line_cnt = len(code.splitlines()) if code else 0
+
+        self.add_scalar("Model/response_length_chars", resp_len, step, walltime)
+        self.add_scalar("Model/reasoning_length_chars", len(reason_str), step, walltime)
+        self.add_scalar("Model/code_lines", code_line_cnt, step, walltime)
+
+        if tot_tok > 0 or comp_tok > 0 or int(usage.get("prompt_tokens") or 0) > 0:
+            if usage.get("cumulative_tokens"):
+                self._cum_tokens = max(self._cum_tokens, int(usage["cumulative_tokens"]))
+            else:
+                self._cum_tokens += tot_tok
+            if tot_tok > 0:
+                self.add_scalar("Model/total_tokens", tot_tok, step, walltime)
+            if usage.get("prompt_tokens") is not None:
+                self.add_scalar(
+                    "Model/prompt_tokens", int(usage["prompt_tokens"]), step, walltime
+                )
+            if usage.get("completion_tokens") is not None:
+                self.add_scalar(
+                    "Model/completion_tokens",
+                    int(usage["completion_tokens"]),
+                    step,
+                    walltime,
+                )
+            if usage.get("reasoning_tokens"):
+                self.add_scalar(
+                    "Model/reasoning_tokens",
+                    int(usage["reasoning_tokens"]),
+                    step,
+                    walltime,
+                )
+            if self._cum_tokens > 0:
+                self.add_scalar(
+                    "Model/cumulative_tokens", self._cum_tokens, step, walltime
+                )
+
+        # ---------------- 3. Execution/* ----------------
+        ok_steps = max(0, self._logged_steps - self._cum_errors)
+        health_rate = ok_steps / max(1, self._logged_steps)
+        out_len = len((output or "").strip()) + len((error or "").strip())
+
+        self.add_scalar("Execution/step_ok", 1.0 if ok else 0.0, step, walltime)
+        self.add_scalar("Execution/cumulative_errors", self._cum_errors, step, walltime)
+        self.add_scalar("Execution/health_rate", health_rate, step, walltime)
+        self.add_scalar("Execution/output_length_chars", out_len, step, walltime)
+        if reward is not None:
+            r_val = float(reward)
+            self._cum_reward += r_val
+            if r_val != 0.0 or self._cum_reward != 0.0:
+                self.add_scalar("Execution/reward", r_val, step, walltime)
+
+    # ------------------------------------------------------------------
+    # Granular Structured RUABoard `.add_xxx()` APIs
     # ------------------------------------------------------------------
 
     def add_episode_meta(
@@ -227,6 +664,7 @@ class RUAWriter:
         requirements: list[str] | None = None,
         initial_poses: dict[str, Any] | None = None,
         model: str | None = None,
+        reasoning_effort: str | None = None,
         algorithm: str | None = None,
         paradigm: str | None = None,
         embodiment: str | None = None,
@@ -240,12 +678,14 @@ class RUAWriter:
         extra: dict[str, Any] | None = None,
         walltime: float | None = None,
     ) -> None:
-        """Record episode-level metadata for the RUABoard main header & HParams."""
+        """Record episode-level metadata for RUABoard Studio."""
         updates: dict[str, Any] = {}
         if display_name is not None:
             updates["display_name"] = display_name
         if task is not None:
             updates["task"] = task
+            if instruction is None and not self._meta.get("instruction"):
+                updates["instruction"] = task
         if instruction is not None:
             updates["instruction"] = instruction
         if task_prompt is not None:
@@ -256,6 +696,14 @@ class RUAWriter:
             updates["initial_poses"] = initial_poses
         if model is not None:
             updates["model"] = model
+        if reasoning_effort is not None:
+            updates["reasoning_effort"] = reasoning_effort
+        elif (
+            not self._meta.get("reasoning_effort")
+            and isinstance(hyperparameters, dict)
+            and hyperparameters.get("reasoning_effort")
+        ):
+            updates["reasoning_effort"] = str(hyperparameters["reasoning_effort"])
         if algorithm is not None:
             updates["algorithm"] = algorithm
             if paradigm is None:
@@ -293,20 +741,21 @@ class RUAWriter:
             step=0,
             walltime=walltime,
         )
+        self._writer.flush()
 
-        if hyperparameters:
-            md_table = "| Parameter | Value |\n|---|---|\n" + "\n".join(
-                f"| `{k}` | `{v}` |" for k, v in hyperparameters.items()
-            )
-            self.add_text("hyperparameters", md_table, global_step=0, walltime=walltime)
-
-        if task_prompt or instruction:
-            self.add_text(
-                "rua/task_instruction",
-                f"### Task: `{self._meta.get('task')}`\n\n{task_prompt or instruction}",
-                global_step=0,
-                walltime=walltime,
-            )
+        if self._write_tb_text:
+            if hyperparameters:
+                md_table = "| Parameter | Value |\n|---|---|\n" + "\n".join(
+                    f"| `{k}` | `{v}` |" for k, v in hyperparameters.items()
+                )
+                self.add_text("hyperparameters", md_table, global_step=0, walltime=walltime)
+            if task_prompt or instruction:
+                self.add_text(
+                    "rua/task_instruction",
+                    f"### Task: `{self._meta.get('task')}`\n\n{task_prompt or instruction}",
+                    global_step=0,
+                    walltime=walltime,
+                )
 
     def _to_pil_image(
         self,
@@ -325,7 +774,10 @@ class RUAWriter:
         if is_depth and (arr.ndim == 2 or (arr.ndim == 3 and arr.shape[-1] == 1)):
             arr = _colorize_metric_depth(arr)
         else:
-            if arr.ndim == 3 and dataformats.upper() == "CHW":
+            if arr.ndim == 3 and (
+                dataformats.upper() == "CHW"
+                or (arr.shape[0] in (1, 3, 4) and arr.shape[-1] not in (1, 3, 4))
+            ):
                 arr = np.transpose(arr, (1, 2, 0))
             if arr.dtype != np.uint8:
                 if np.issubdtype(arr.dtype, np.floating) and arr.max() <= 1.0:
@@ -393,7 +845,6 @@ class RUAWriter:
                 pil_img = pil_cached or Image.open(
                     self.log_dir / path_ref if not Path(path_ref).is_absolute() else path_ref
                 ).convert("RGB")
-                # Lightweight preview for native TensorBoard Images tab
                 thumb = pil_img.copy()
                 thumb.thumbnail((480, 360))
                 buf = io.BytesIO()
@@ -487,7 +938,6 @@ class RUAWriter:
                 shutil.copy2(src_path, dst_path)
                 path_ref = dst_path.relative_to(self.log_dir).as_posix()
         else:
-            # Encode (T, H, W, 3) uint8 numpy array to H.264 MP4 via ffmpeg
             frames = np.asarray(video, dtype=np.uint8)
             if frames.ndim != 4 or frames.shape[-1] != 3:
                 raise ValueError(
@@ -547,11 +997,13 @@ class RUAWriter:
             step=step,
             walltime=walltime,
         )
+        self._writer.flush()
 
     def add_llm_turn(
         self,
         step: int,
         *,
+        model_response: Any = None,
         model: str | None = None,
         reasoning: str | None = None,
         content: str | None = None,
@@ -564,8 +1016,21 @@ class RUAWriter:
         point_queries: list[dict[str, Any]] | None = None,
         bridge: dict[str, Any] | None = None,
         walltime: float | None = None,
+        _emit_scalars: bool = True,
     ) -> None:
-        """Log an MLLM decision turn (model badge, reasoning trace, tool/code output, tokens)."""
+        """Log an LLM/VLM decision turn (accepts either raw `model_response` or explicit fields)."""
+        if model_response is not None:
+            p = parse_model_response(model_response)
+            model = model or p.model
+            reasoning = reasoning if reasoning is not None else p.reasoning
+            content = content if content is not None else p.content
+            action_name = action_name or p.action_name
+            action_args = action_args if action_args is not None else p.action_args
+            code = code if code is not None else p.code
+            usage = {**p.usage, **(usage or {})}
+            if think_time_s is None:
+                think_time_s = p.think_time_s
+
         if isinstance(action_args, str):
             try:
                 args_dict = json.loads(action_args)
@@ -574,10 +1039,13 @@ class RUAWriter:
         else:
             args_dict = dict(action_args or {})
 
-        if code is None and action_name == "run_code":
+        if code is None and (action_name == "run_code" or isinstance(args_dict.get("code"), str)):
             code = args_dict.get("code")
         if intent_summary is None and action_name:
             intent_summary = cleanrua_parser._summarize_intent(action_name, args_dict)
+
+        if model and self._meta.get("model") in (None, "", "unknown"):
+            self.add_episode_meta(model=model, walltime=walltime)
 
         usage_clean = dict(usage or {})
         payload: dict[str, Any] = {
@@ -598,39 +1066,55 @@ class RUAWriter:
         if bridge:
             payload["bridge"] = bridge
 
+        wt = float(walltime) if walltime is not None else time.time()
         self._add_summary(
             rua_summary.make_rua_summary(rua_metadata.TAG_LLM_TURN, payload),
             step=step,
-            walltime=walltime,
+            walltime=wt,
         )
 
-        # Native TensorBoard Scalars & Text integration
-        if usage_clean:
-            cum_tok = usage_clean.get("cumulative_tokens") or usage_clean.get("total_tokens")
-            if cum_tok is not None:
-                self.add_scalar("charts/total_tokens", cum_tok, step, walltime)
+        if _emit_scalars:
+            reason_str = (reasoning or "").strip()
+            content_str = (content or "").strip()
+            payload_str = code if code else (json.dumps(args_dict, ensure_ascii=False) if args_dict else "")
+            resp_len = len(reason_str) + len(payload_str) + (
+                len(content_str) if content_str and content_str != reason_str else 0
+            )
+            self.add_scalar("Model/response_length_chars", resp_len, step, wt)
+            self.add_scalar("Model/reasoning_length_chars", len(reason_str), step, wt)
+            self.add_scalar("Model/code_lines", len(code.splitlines()) if code else 0, step, wt)
+            tot_tok = int(usage_clean.get("total_tokens") or 0)
+            if tot_tok > 0:
+                self._cum_tokens = max(
+                    self._cum_tokens + tot_tok,
+                    int(usage_clean.get("cumulative_tokens") or 0),
+                )
+                self.add_scalar("Model/total_tokens", tot_tok, step, wt)
+                self.add_scalar("Model/cumulative_tokens", self._cum_tokens, step, wt)
             for src_k, dst_k in (
-                ("prompt_tokens", "rua/tokens/step_prompt"),
-                ("completion_tokens", "rua/tokens/step_completion"),
-                ("reasoning_tokens", "rua/tokens/step_reasoning"),
+                ("prompt_tokens", "Model/prompt_tokens"),
+                ("completion_tokens", "Model/completion_tokens"),
+                ("reasoning_tokens", "Model/reasoning_tokens"),
             ):
-                if usage_clean.get(src_k) is not None:
-                    self.add_scalar(dst_k, usage_clean[src_k], step, walltime)
+                if usage_clean.get(src_k):
+                    self.add_scalar(dst_k, int(usage_clean[src_k]), step, wt)
 
-        trace_md = f"**Step {step}** · `{payload['model']}` · `{payload['action_name']}`\n\n"
-        if reasoning:
-            trace_md += f"> {reasoning}\n\n"
-        elif intent_summary:
-            trace_md += f"*{intent_summary}*\n\n"
-        if code:
-            trace_md += f"```python\n{code}\n```"
-        else:
-            trace_md += f"```json\n{json.dumps(args_dict, ensure_ascii=False, indent=2)}\n```"
-        self.add_text("rua/llm_trace", trace_md, global_step=step, walltime=walltime)
+        if self._write_tb_text:
+            trace_md = f"**Global Step {step}** · `{payload['model']}` · `{payload['action_name']}`\n\n"
+            if reasoning:
+                trace_md += f"> {reasoning}\n\n"
+            elif intent_summary:
+                trace_md += f"*{intent_summary}*\n\n"
+            if code:
+                trace_md += f"```python\n{code}\n```"
+            else:
+                trace_md += f"```json\n{json.dumps(args_dict, ensure_ascii=False, indent=2)}\n```"
+            self.add_text("rua/llm_trace", trace_md, global_step=step, walltime=wt)
 
     def add_execution(
         self,
         step: int,
+        execution: Any = None,
         *,
         tool_name: str | None = None,
         ok: bool = True,
@@ -651,8 +1135,30 @@ class RUAWriter:
         terminated: bool = False,
         truncated: bool = False,
         walltime: float | None = None,
+        _emit_scalars: bool = True,
     ) -> None:
-        """Log tool/program execution results, robot arm telemetry, and environment progress."""
+        """Log tool/program execution feedback (accepts raw `execution` or explicit fields)."""
+        if execution is not None:
+            p = parse_execution(execution)
+            tool_name = tool_name or p.tool_name
+            ok = p.ok
+            output = output if output is not None else p.output
+            error = error if error is not None else p.error
+            errors = errors if errors is not None else p.errors
+            stop_reason = stop_reason if stop_reason is not None else p.stop_reason
+            targets_reached = (
+                targets_reached if targets_reached is not None else p.targets_reached
+            )
+            steps = steps or p.steps
+            native_steps = native_steps if native_steps is not None else p.native_steps
+            arms = arms or p.arms
+            if p.reward is not None and reward == 0.0:
+                reward = p.reward
+            terminated = terminated or p.terminated
+            truncated = truncated or p.truncated
+            if exec_time_s is None:
+                exec_time_s = p.exec_time_s
+
         s_start = (
             int(start_native_step)
             if start_native_step is not None
@@ -667,8 +1173,6 @@ class RUAWriter:
         self._last_native_steps = s_end
 
         arms_clean: dict[str, Any] = {}
-        max_pos_err: float | None = None
-        max_rot_err: float | None = None
         err_dict = errors or {}
         for arm_name, arm_state in (arms or {}).items():
             if not isinstance(arm_state, dict):
@@ -683,11 +1187,6 @@ class RUAWriter:
                 pos_e = float(err[0])
             if rot_e is None and len(err) >= 2:
                 rot_e = float(err[1])
-            if pos_e is not None:
-                max_pos_err = max(max_pos_err or 0.0, float(pos_e))
-            if rot_e is not None:
-                max_rot_err = max(max_rot_err or 0.0, float(rot_e))
-
             grip = float(arm_state.get("gripper", 1.0))
             arms_clean[arm_name] = {
                 "pose": [round(float(x), 4) for x in list(pose)[:6]],
@@ -698,15 +1197,6 @@ class RUAWriter:
                 "pos_error_m": round(float(pos_e), 5) if pos_e is not None else None,
                 "rot_error_rad": round(float(rot_e), 5) if rot_e is not None else None,
             }
-            if arm_name in ("left", "right"):
-                self.add_scalar(f"rua/arms/{arm_name}_gripper", grip, step, walltime)
-
-        if max_pos_err is None and err_dict:
-            for err in err_dict.values():
-                if isinstance(err, (list, tuple)) and len(err) >= 1:
-                    max_pos_err = max(max_pos_err or 0.0, float(err[0]))
-                if isinstance(err, (list, tuple)) and len(err) >= 2:
-                    max_rot_err = max(max_rot_err or 0.0, float(err[1]))
 
         payload: dict[str, Any] = {
             "tool_name": tool_name or "tool",
@@ -735,40 +1225,40 @@ class RUAWriter:
         if exec_time_s is not None:
             payload["exec_time_s"] = round(float(exec_time_s), 3)
             self._step_timings.setdefault(step, {})["exec_time_s"] = float(exec_time_s)
-            if "think_time_s" in self._step_timings[step]:
-                self.add_step_timing(
-                    step,
-                    think_time_s=self._step_timings[step]["think_time_s"],
-                    exec_time_s=float(exec_time_s),
-                    walltime=walltime,
-                )
 
+        wt = float(walltime) if walltime is not None else time.time()
         self._add_summary(
             rua_summary.make_rua_summary(rua_metadata.TAG_EXECUTION, payload),
             step=step,
-            walltime=walltime,
+            walltime=wt,
         )
 
-        # Native TensorBoard scalars
-        self.add_scalar("charts/reward", float(reward), step, walltime)
-        self.add_scalar("charts/native_steps", s_end, step, walltime)
-        self.add_scalar("charts/tool_ok", 1.0 if ok else 0.0, step, walltime)
-        self.add_scalar("rua/control/step_delta", step_delta, step, walltime)
-        if max_pos_err is not None:
-            self.add_scalar("rua/control/pos_error_m", max_pos_err, step, walltime)
-        if max_rot_err is not None:
-            self.add_scalar("rua/control/rot_error_rad", max_rot_err, step, walltime)
+        if _emit_scalars:
+            self._logged_steps += 1
+            if not ok:
+                self._cum_errors += 1
+            ok_steps = max(0, self._logged_steps - self._cum_errors)
+            out_len = len((output or "").strip()) + len((error or "").strip())
+            self.add_scalar("Execution/step_ok", 1.0 if ok else 0.0, step, wt)
+            self.add_scalar("Execution/cumulative_errors", self._cum_errors, step, wt)
+            self.add_scalar(
+                "Execution/health_rate", ok_steps / max(1, self._logged_steps), step, wt
+            )
+            self.add_scalar("Execution/output_length_chars", out_len, step, wt)
+            if reward:
+                self.add_scalar("Execution/reward", float(reward), step, wt)
 
     def add_step_timing(
         self,
         step: int,
         *,
-        think_time_s: float,
-        exec_time_s: float,
+        think_time_s: float = 0.0,
+        exec_time_s: float = 0.0,
         phase_breakdown: dict[str, float] | None = None,
         walltime: float | None = None,
+        _emit_scalars: bool = True,
     ) -> None:
-        """Log per-step model thinking vs program execution latency for the timeline bar."""
+        """Log per-step Model vs Code latency for the Tracks timeline."""
         th = max(0.0, float(think_time_s))
         ex = max(0.0, float(exec_time_s))
         tot = th + ex
@@ -785,100 +1275,20 @@ class RUAWriter:
         if phase_breakdown:
             payload["phase_breakdown"] = phase_breakdown
 
+        wt = float(walltime) if walltime is not None else time.time()
         self._add_summary(
             rua_summary.make_rua_summary(rua_metadata.TAG_STEP_TIMING, payload),
             step=step,
-            walltime=walltime,
+            walltime=wt,
         )
 
-        self.add_scalar("rua/timing/think_s", th, step, walltime)
-        self.add_scalar("rua/timing/exec_s", ex, step, walltime)
-        self.add_scalar("rua/timing/step_total_s", tot, step, walltime)
-        self.add_scalar(
-            "rua/timing/cumulative_think_s", self._cum_think_s, step, walltime
-        )
-        self.add_scalar(
-            "rua/timing/cumulative_exec_s", self._cum_exec_s, step, walltime
-        )
-        self.add_scalar(
-            "rua/timing/cumulative_total_s",
-            self._cum_think_s + self._cum_exec_s,
-            step,
-            walltime,
-        )
-
-    def add_rua_step(
-        self,
-        step: int,
-        *,
-        rgb: dict[str, Any] | None = None,
-        depth: dict[str, Any] | None = None,
-        model: str | None = None,
-        reasoning: str | None = None,
-        content: str | None = None,
-        action_name: str | None = None,
-        action_args: dict[str, Any] | str | None = None,
-        code: str | None = None,
-        usage: dict[str, Any] | None = None,
-        ok: bool = True,
-        output: str | None = None,
-        error: str | None = None,
-        errors: dict[str, Any] | None = None,
-        stop_reason: str | None = None,
-        steps: int = 0,
-        native_steps: int | None = None,
-        arms: dict[str, Any] | None = None,
-        point_queries: list[dict[str, Any]] | None = None,
-        reward: float = 0.0,
-        terminated: bool = False,
-        truncated: bool = False,
-        think_time_s: float = 0.0,
-        exec_time_s: float = 0.0,
-        walltime: float | None = None,
-    ) -> None:
-        """All-in-one convenience logger for one complete RUA perceive-think-act cycle."""
-        if rgb or depth or point_queries:
-            self.add_cameras(
-                step,
-                rgb=rgb,
-                depth=depth,
-                point_queries=point_queries,
-                walltime=walltime,
-            )
-        self.add_llm_turn(
-            step,
-            model=model,
-            reasoning=reasoning,
-            content=content,
-            action_name=action_name,
-            action_args=action_args,
-            code=code,
-            usage=usage,
-            point_queries=point_queries,
-            walltime=walltime,
-        )
-        self.add_execution(
-            step,
-            tool_name=action_name,
-            ok=ok,
-            output=output,
-            error=error,
-            errors=errors,
-            stop_reason=stop_reason,
-            steps=steps,
-            native_steps=native_steps,
-            arms=arms,
-            reward=reward,
-            terminated=terminated,
-            truncated=truncated,
-            walltime=walltime,
-        )
-        self.add_step_timing(
-            step,
-            think_time_s=think_time_s,
-            exec_time_s=exec_time_s,
-            walltime=walltime,
-        )
+        if _emit_scalars:
+            self.add_scalar("System/step_latency_s", tot, step, wt)
+            self.add_scalar("System/model_latency_s", th, step, wt)
+            self.add_scalar("System/exec_latency_s", ex, step, wt)
+            if tot > 1e-6:
+                self.add_scalar("System/model_time_ratio", th / tot, step, wt)
+                self.add_scalar("System/throughput_steps_per_min", 60.0 / tot, step, wt)
 
     def add_episode_result(
         self,
@@ -893,22 +1303,24 @@ class RUAWriter:
         model_s: float | None = None,
         env_s: float | None = None,
         elapsed_s: float | None = None,
-        total_tokens: int = 0,
+        total_tokens: int | None = None,
         reasoning_tokens: int = 0,
         tool_calls: dict[str, int] | None = None,
         tool_errors: dict[str, int] | None = None,
         depth_queries: int = 0,
-        total_reward: float = 0.0,
+        total_reward: float | None = None,
         extra: dict[str, Any] | None = None,
-        write_hparams: bool = True,
+        write_hparams: bool = False,
         walltime: float | None = None,
     ) -> None:
-        """Log final episode verdict and populate TensorBoard Scalars & HParams."""
+        """Finalize episode status (`Running` -> `Success` / `Failure`)."""
         final_step = int(decisions if decisions is not None else self._max_step)
         m_s = round(float(model_s if model_s is not None else self._cum_think_s), 2)
         e_s = round(float(env_s if env_s is not None else self._cum_exec_s), 2)
         el_s = round(float(elapsed_s if elapsed_s is not None else (m_s + e_s)), 2)
         ns = int(native_steps if native_steps is not None else self._last_native_steps)
+        tok_tot = int(total_tokens if total_tokens is not None else self._cum_tokens)
+        rew_tot = float(total_reward if total_reward is not None else self._cum_reward)
 
         resolved_status = (
             str(status).strip().lower()
@@ -926,12 +1338,12 @@ class RUAWriter:
             "model_s": m_s,
             "env_s": e_s,
             "elapsed_s": el_s,
-            "total_tokens": int(total_tokens),
+            "total_tokens": tok_tot,
             "reasoning_tokens": int(reasoning_tokens),
             "tool_calls": dict(tool_calls or {}),
             "tool_errors": dict(tool_errors or {}),
             "depth_queries": int(depth_queries),
-            "total_reward": float(total_reward),
+            "total_reward": rew_tot,
         }
         if extra:
             payload.update(extra)
@@ -942,27 +1354,16 @@ class RUAWriter:
             walltime=walltime,
         )
 
-        self.add_scalar("charts/success", 1.0 if success else 0.0, final_step, walltime)
-        self.add_scalar("charts/score", float(score), final_step, walltime)
-        self.add_scalar("rua/episode/model_s", m_s, final_step, walltime)
-        self.add_scalar("rua/episode/env_s", e_s, final_step, walltime)
-        self.add_scalar("rua/episode/elapsed_s", el_s, final_step, walltime)
-
         if write_hparams:
             hp_dict = {
-                "task": str(self._meta.get("task", "unknown")),
+                "task": str(self._meta.get("task", "task")),
                 "algorithm": str(self._meta.get("algorithm", "rua")),
-                "paradigm": str(self._meta.get("paradigm", "rua")),
                 "model": str(self._meta.get("model", "unknown")),
-                "has_depth": bool(self._meta.get("has_depth", False)),
             }
             metric_tags = [
-                "charts/success",
-                "charts/score",
-                "charts/native_steps",
-                "rua/episode/model_s",
-                "rua/episode/env_s",
-                "rua/episode/elapsed_s",
+                "Execution/health_rate",
+                "System/step_latency_s",
+                "Model/response_length_chars",
             ]
             for hp_pb in rua_summary.make_hparams_session_summaries(
                 hp_dict,

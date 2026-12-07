@@ -69,10 +69,22 @@ class RUABoardPlugin(base_plugin.TBPlugin):
             "/index.js": self._serve_static("index.js", "text/javascript"),
             "/styles.css": self._serve_static("styles.css", "text/css"),
             "/logo.svg": self._serve_static("logo.svg", "image/svg+xml"),
+            "/icon": self._serve_icon,
             "/runs": self._serve_runs,
             "/episode": self._serve_episode,
             "/media": self._serve_media,
         }
+
+    @wrappers.Request.application
+    def _serve_icon(self, request):
+        raw_name = (request.args.get("name") or "").strip().lower()
+        safe_name = "".join(ch for ch in raw_name if ch.isalnum() or ch in ("-", "_"))
+        if not safe_name:
+            raise errors.NotFoundError("icon")
+        fpath = Path(__file__).with_name("static") / "icons" / f"{safe_name}.svg"
+        if not fpath.is_file():
+            raise errors.NotFoundError(safe_name)
+        return http_util.Respond(request, fpath.read_bytes(), "image/svg+xml", expires=3600)
 
     def _serve_static(self, filename: str, content_type: str):
         @wrappers.Request.application
@@ -171,14 +183,17 @@ class RUABoardPlugin(base_plugin.TBPlugin):
 
     def _load_raw_episode(self, run_id: str, run_dir: Path) -> dict[str, Any] | None:
         traj_file = run_dir / "trajectory.jsonl"
+        res_file = run_dir / "result.json"
         try:
-            mtime = traj_file.stat().st_mtime
+            st = traj_file.stat()
+            r_mtime = res_file.stat().st_mtime_ns if res_file.is_file() else 0
+            sig = (st.st_mtime_ns, st.st_size, r_mtime)
         except OSError:
             return None
         key = str(run_dir)
         with self._lock:
             cached = self._raw_cache.get(key)
-            if cached and cached[0] == mtime:
+            if cached and cached[0] == sig:
                 ep = json.loads(json.dumps(cached[1]))
             else:
                 ep = None
@@ -187,7 +202,7 @@ class RUABoardPlugin(base_plugin.TBPlugin):
             if parsed is None:
                 return None
             with self._lock:
-                self._raw_cache[key] = (mtime, parsed)
+                self._raw_cache[key] = (sig, parsed)
             ep = json.loads(json.dumps(parsed))
         return self._attach_media_urls(run_id, ep, source_type="cleanrua_jsonl")
 
@@ -239,6 +254,7 @@ class RUABoardPlugin(base_plugin.TBPlugin):
             "algorithm": "rua",
             "paradigm": "direct",
             "model": "unknown",
+            "reasoning_effort": None,
             "cameras": ["left_wrist", "egocentric", "right_wrist"],
             "camera_slots": ["left_wrist", "egocentric", "right_wrist"],
             "has_depth": False,
@@ -303,6 +319,8 @@ class RUABoardPlugin(base_plugin.TBPlugin):
             s["llm"].update(payload)
             if payload.get("model") and meta.get("model") in (None, "", "unknown"):
                 meta["model"] = payload["model"]
+            if payload.get("reasoning_effort") and not meta.get("reasoning_effort"):
+                meta["reasoning_effort"] = payload["reasoning_effort"]
             if payload.get("think_time_s") is not None:
                 s["timing"]["think_time_s"] = float(payload["think_time_s"])
             if payload.get("point_queries") and not s["point_queries"]:
@@ -441,6 +459,8 @@ class RUABoardPlugin(base_plugin.TBPlugin):
             "paradigm": meta.get("paradigm")
             or cleanrua_parser.infer_paradigm(str(meta.get("algorithm", ""))),
             "model": meta.get("model", "unknown"),
+            "reasoning_effort": meta.get("reasoning_effort")
+            or (meta.get("hyperparameters") or {}).get("reasoning_effort"),
             "status": res.get("status")
             or (
                 "running"

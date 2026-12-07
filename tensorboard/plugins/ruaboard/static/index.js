@@ -1,12 +1,13 @@
 // RUABoard Studio — Clean White + Tech-Black Edition (All-English UI)
 // - Font Awesome 6 Solid SVG icons on all left block headers
-// - Multi-track timeline with `Model` and `Code` tracks + `|`-divided summary bar below
+// - Multi-track timeline with `Model` and `Exec` tracks + `|`-divided summary bar below
 // - Concrete Model Name + Company/Model Brand SVG icon + fixed-size expandable cards
 
 const state = {
   runs: [],
   selectedRunId: null,
   episode: null,
+  lastSignature: '',
   selectedStepIdx: 0,
   expandedSteps: new Set(),
   isPlaying: false,
@@ -17,6 +18,8 @@ let dom = {};
 let videoEl = null;
 let rafId = null;
 let keyframeTimer = null;
+let livePollTimer = null;
+let livePollInFlight = false;
 
 // Authentic Font Awesome 6 Free Solid SVG icon definitions (offline & CSP-safe)
 const FA_ICONS = {
@@ -67,6 +70,10 @@ const FA_ICONS = {
   copy: {
     viewBox: '0 0 448 512',
     path: 'M208 0H332.1c12.7 0 24.9 5.1 33.9 14.1l67.9 67.9c9 9 14.1 21.2 14.1 33.9V336c0 26.5-21.5 48-48 48H208c-26.5 0-48-21.5-48-48V48c0-26.5 21.5-48 48-48zM48 128h80v64H64V448H256V416h64v48c0 26.5-21.5 48-48 48H48c-26.5 0-48-21.5-48-48V176c0-26.5 21.5-48 48-48z',
+  },
+  effort: {
+    viewBox: '0 0 512 512',
+    path: 'M184 0c30.9 0 56 25.1 56 56V456c0 30.9-25.1 56-56 56c-28.9 0-52.7-21.9-55.7-50.1c-5.2 1.4-10.7 2.1-16.3 2.1c-35.3 0-64-28.7-64-64c0-7.4 1.3-14.6 3.6-21.2C21.4 367.4 0 338.2 0 304c0-31.9 18.7-59.5 45.8-72.3C37.1 220.8 32 207 32 192c0-30.7 21.6-56.3 50.4-62.6C80.8 123.9 80 118 80 112c0-29.9 20.6-55.1 48.3-62.1C131.3 21.9 155.1 0 184 0zM328 0c28.9 0 52.6 21.9 55.7 49.9c27.8 7 48.3 32.1 48.3 62.1c0 6-.8 11.9-2.4 17.4c28.8 6.2 50.4 31.9 50.4 62.6c0 15-5.1 28.8-13.8 39.7C493.3 244.5 512 272.1 512 304c0 34.2-21.4 63.4-51.6 74.8c2.3 6.6 3.6 13.8 3.6 21.2c0 35.3-28.7 64-64 64c-5.6 0-11.1-.7-16.3-2.1c-3 28.2-26.8 50.1-55.7 50.1c-30.9 0-56-25.1-56-56V56c0-30.9 25.1-56 56-56z',
   },
 };
 
@@ -126,7 +133,7 @@ function fmtSec(v) {
 }
 
 // ======================================================================
-// MODEL & PROVIDER ICON RESOLVER
+// AUTHENTIC MODEL BRAND ICON & REASONING EFFORT RESOLVER
 // ======================================================================
 
 function resolveModelInfo(rawModel) {
@@ -138,145 +145,102 @@ function resolveModelInfo(rawModel) {
     displayModel = 'gpt-5.4-codex';
   }
 
+  let slug = null;
+  let provider = 'MLLM';
+
   if (
     low.includes('gpt') ||
     low.includes('codex') ||
     low.includes('openai') ||
     /^o[134](-|$)/.test(low)
   ) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('path', {
-        d: 'M21.2 9.8a5.1 5.1 0 0 0-.44-4.2 5.2 5.2 0 0 0-5.6-2.5A5.15 5.15 0 0 0 11.3 1.3a5.2 5.2 0 0 0-4.96 3.6A5.15 5.15 0 0 0 2.9 7.4a5.2 5.2 0 0 0 .64 6.1A5.1 5.1 0 0 0 4 17.7a5.2 5.2 0 0 0 5.6 2.5 5.15 5.15 0 0 0 3.86 1.8 5.2 5.2 0 0 0 4.96-3.6 5.15 5.15 0 0 0 3.44-2.5 5.2 5.2 0 0 0-.66-6.1Z',
-        stroke: '#10a37f',
-        'stroke-width': '1.8',
-        'stroke-linejoin': 'round',
-      }),
-      svgEl('polygon', {
-        points: '12,7.5 15.9,9.75 15.9,14.25 12,16.5 8.1,14.25 8.1,9.75',
-        stroke: '#10a37f',
-        'stroke-width': '1.6',
-        fill: 'none',
-      }),
-    ]);
-    return { displayModel, provider: 'OpenAI', bg: '#ecfdf5', border: '#a7f3d0', icon };
+    slug = 'openai';
+    provider = 'OpenAI';
+  } else if (low.includes('qwen') || low.includes('qwq') || low.includes('tongyi')) {
+    slug = 'qwen';
+    provider = 'Alibaba Qwen';
+  } else if (low.includes('claude') || low.includes('anthropic')) {
+    slug = 'claude';
+    provider = 'Anthropic';
+  } else if (low.includes('gemini') || low.includes('gemma')) {
+    slug = 'gemini';
+    provider = 'Google';
+  } else if (low.includes('deepseek')) {
+    slug = 'deepseek';
+    provider = 'DeepSeek';
+  } else if (low.includes('doubao') || low.includes('seed') || low.includes('tars') || low.includes('volc')) {
+    slug = 'doubao';
+    provider = 'ByteDance';
+  } else if (low.includes('glm') || low.includes('zhipu')) {
+    slug = 'zhipu';
+    provider = 'Zhipu AI';
+  } else if (low.includes('llama') || low.includes('meta')) {
+    slug = 'meta';
+    provider = 'Meta';
+  } else if (low.includes('mistral') || low.includes('mixtral') || low.includes('pixtral')) {
+    slug = 'mistral';
+    provider = 'Mistral';
+  } else if (low.includes('kimi') || low.includes('moonshot')) {
+    slug = 'kimi';
+    provider = 'Moonshot';
+  } else if (low.includes('minimax') || low.includes('abab')) {
+    slug = 'minimax';
+    provider = 'MiniMax';
+  } else if (low.includes('grok') || low.includes('xai')) {
+    slug = 'grok';
+    provider = 'xAI';
   }
 
-  if (low.includes('qwen') || low.includes('qwq') || low.includes('tongyi')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('polygon', {
-        points: '12,2.5 20.2,7.25 20.2,16.75 12,21.5 3.8,16.75 3.8,7.25',
-        stroke: '#615ced',
-        'stroke-width': '1.9',
-        fill: 'none',
-      }),
-      svgEl('circle', { cx: '12', cy: '12', r: '3.6', stroke: '#615ced', 'stroke-width': '1.8' }),
-      svgEl('line', {
-        x1: '14.6',
-        y1: '14.6',
-        x2: '18.5',
-        y2: '18.5',
-        stroke: '#615ced',
-        'stroke-width': '2',
-        'stroke-linecap': 'round',
-      }),
-    ]);
-    return { displayModel, provider: 'Alibaba Qwen', bg: '#eef2ff', border: '#c7d2fe', icon };
-  }
-
-  if (low.includes('gemini') || low.includes('gemma')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('path', {
-        d: 'M12 2.2 C12.8 8.2 15.8 11.2 21.8 12 C15.8 12.8 12.8 15.8 12 21.8 C11.2 15.8 8.2 12.8 2.2 12 C8.2 11.2 11.2 8.2 12 2.2 Z',
-        fill: '#2563eb',
-      }),
-    ]);
-    return { displayModel, provider: 'Google', bg: '#eff6ff', border: '#bfdbfe', icon };
-  }
-
-  if (low.includes('claude') || low.includes('anthropic')) {
-    const rays = [0, 30, 60, 90, 120, 150].map((deg) =>
-      svgEl('line', {
-        x1: '12',
-        y1: '3.2',
-        x2: '12',
-        y2: '20.8',
-        stroke: '#d97757',
-        'stroke-width': '2',
-        'stroke-linecap': 'round',
-        transform: `rotate(${deg} 12 12)`,
+  const icon = slug
+    ? el('img', {
+        src: `./icon?name=${slug}`,
+        alt: provider,
+        className: 'rua-brand-img',
       })
-    );
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, rays);
-    return { displayModel, provider: 'Anthropic', bg: '#fff7ed', border: '#fed7aa', icon };
-  }
+    : svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
+        svgEl('rect', {
+          x: '5',
+          y: '5',
+          width: '14',
+          height: '14',
+          rx: '3',
+          stroke: '#111318',
+          'stroke-width': '1.8',
+        }),
+        svgEl('rect', { x: '9', y: '9', width: '6', height: '6', rx: '1.2', fill: '#111318' }),
+      ]);
 
-  if (low.includes('deepseek')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('path', {
-        d: 'M4 13.5 C4 8.5 8 5.5 13.5 6 C17.5 6.4 20 9 20.5 12 C18.5 11.2 17 11.8 16 13.2 C14.5 15.5 11.5 17.5 7.5 17 C5.5 16.7 4 15.3 4 13.5 Z',
-        fill: '#4d6bfe',
-      }),
-      svgEl('circle', { cx: '14.5', cy: '9.5', r: '1.2', fill: '#ffffff' }),
-    ]);
-    return { displayModel, provider: 'DeepSeek', bg: '#eff6ff', border: '#bfdbfe', icon };
-  }
+  return { displayModel, provider, icon };
+}
 
-  if (low.includes('doubao') || low.includes('seed') || low.includes('tars')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('rect', { x: '4', y: '6', width: '3.2', height: '12', rx: '1', fill: '#2563eb' }),
-      svgEl('rect', { x: '9', y: '9', width: '3.2', height: '9', rx: '1', fill: '#06b6d4' }),
-      svgEl('rect', { x: '14', y: '4', width: '3.2', height: '14', rx: '1', fill: '#3b82f6' }),
-      svgEl('rect', { x: '19', y: '8', width: '2.5', height: '10', rx: '1', fill: '#0ea5e9' }),
-    ]);
-    return { displayModel, provider: 'ByteDance', bg: '#f0f9ff', border: '#bae6fd', icon };
+function resolveReasoningEffort(meta = {}) {
+  const rawVal =
+    meta.reasoning_effort ??
+    meta.hyperparameters?.reasoning_effort ??
+    (meta.hyperparameters?.enable_thinking === false ? 'none' : null);
+  const s = String(rawVal || '').trim().toLowerCase();
+  if (s === 'xhigh' || s === 'extra_high' || s === 'max') {
+    return { label: 'XHigh', cls: 'effort-xhigh' };
   }
-
-  if (low.includes('glm')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('rect', {
-        x: '4',
-        y: '4',
-        width: '16',
-        height: '16',
-        rx: '4',
-        stroke: '#1d4ed8',
-        'stroke-width': '2',
-      }),
-      svgEl('path', {
-        d: 'M9 9h6l-6 6h6',
-        stroke: '#1d4ed8',
-        'stroke-width': '2',
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      }),
-    ]);
-    return { displayModel, provider: 'Zhipu AI', bg: '#eff6ff', border: '#bfdbfe', icon };
+  if (s === 'high') {
+    return { label: 'High', cls: 'effort-high' };
   }
-
-  if (low.includes('llama') || low.includes('meta')) {
-    const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-      svgEl('path', {
-        d: 'M7 15.5 C4.2 15.5 3 13.2 4.2 10.5 C5.4 7.8 8.2 8.2 12 12 C15.8 15.8 18.6 16.2 19.8 13.5 C21 10.8 19.8 8.5 17 8.5 C14.8 8.5 13.4 10 12 12 C10.6 14 9.2 15.5 7 15.5 Z',
-        stroke: '#0668E1',
-        'stroke-width': '2',
-      }),
-    ]);
-    return { displayModel, provider: 'Meta', bg: '#eff6ff', border: '#bfdbfe', icon };
+  if (s === 'medium' || s === 'med') {
+    return { label: 'Medium', cls: 'effort-medium' };
   }
-
-  const icon = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none' }, [
-    svgEl('rect', {
-      x: '6',
-      y: '6',
-      width: '12',
-      height: '12',
-      rx: '2.5',
-      stroke: '#111318',
-      'stroke-width': '1.8',
-    }),
-    svgEl('rect', { x: '9.5', y: '9.5', width: '5', height: '5', rx: '1', fill: '#111318' }),
-  ]);
-  return { displayModel, provider: 'MLLM', bg: '#f3f4f6', border: '#d1d5db', icon };
+  if (s === 'low') {
+    return { label: 'Low', cls: 'effort-low' };
+  }
+  if (s === 'minimal') {
+    return { label: 'Minimal', cls: 'effort-low' };
+  }
+  if (s === 'none' || s === 'off' || s === 'false' || s === 'disabled') {
+    return { label: 'None', cls: 'effort-none' };
+  }
+  if (s) {
+    return { label: s.charAt(0).toUpperCase() + s.slice(1), cls: 'effort-medium' };
+  }
+  return { label: 'Default', cls: 'effort-default' };
 }
 
 export async function render() {
@@ -286,6 +250,7 @@ export async function render() {
   buildShell();
   bindShortcuts();
   await loadRuns();
+  startLivePolling();
 }
 
 function buildShell() {
@@ -326,9 +291,7 @@ function buildShell() {
     el('div', { className: 'rua-task-content', id: 'rua-task-content' }),
   ]);
 
-  const obsContainer = el('div', {
-    style: { display: 'flex', flexDirection: 'column', gap: '10px', flex: '0 0 auto' },
-  });
+  const obsContainer = el('div', { className: 'rua-obs-container' });
   const leftCol = el('div', { className: 'rua-left' }, [topRow, taskModule, obsContainer]);
   const rightCol = el('div', { className: 'rua-right' });
   const workspace = el('div', { className: 'rua-workspace' }, [leftCol, rightCol]);
@@ -427,6 +390,26 @@ async function loadRuns() {
   await loadEpisode(target);
 }
 
+function episodeSignature(ep) {
+  if (!ep) return '';
+  const steps = ep.steps || [];
+  const last = steps.length ? steps[steps.length - 1] : null;
+  return JSON.stringify([
+    ep.meta?.model,
+    ep.meta?.reasoning_effort,
+    ep.meta?.instruction,
+    ep.result?.status,
+    ep.result?.success,
+    steps.length,
+    last?.step,
+    last?.llm?.action_name,
+    last?.execution?.ok,
+    last?.timing?.think_time_s,
+    last?.timing?.exec_time_s,
+    (ep.videos || []).length,
+  ]);
+}
+
 async function loadEpisode(runId) {
   if (!runId) return;
   stopPlay();
@@ -438,6 +421,7 @@ async function loadEpisode(runId) {
   const resp = await fetch('./episode?' + new URLSearchParams({ run: runId }));
   if (!resp.ok) return;
   state.episode = await resp.json();
+  state.lastSignature = episodeSignature(state.episode);
 
   const vid = primaryVideo();
   if (vid && vid.url) {
@@ -450,7 +434,154 @@ async function loadEpisode(runId) {
   renderTopModules();
   renderLeftPanel();
   renderRightPanel();
-  selectStep(0, { scrollCard: false, syncVideo: true });
+  const steps = state.episode?.steps || [];
+  const st = resolveEpisodeStatus(state.episode?.result);
+  const initIdx = st.key === 'running' && steps.length > 0 ? steps.length - 1 : 0;
+  if (steps.length > 0) {
+    selectStep(initIdx, { scrollCard: initIdx > 0, syncVideo: true });
+  } else {
+    updateLeftVisuals();
+  }
+}
+
+function startLivePolling() {
+  if (livePollTimer) clearInterval(livePollTimer);
+  livePollTimer = setInterval(pollLiveUpdates, 900);
+}
+
+async function pollLiveUpdates() {
+  if (livePollInFlight || state.isPlaying || document.visibilityState === 'hidden') return;
+  livePollInFlight = true;
+  try {
+    const runsResp = await fetch('./runs');
+    if (!runsResp.ok) return;
+    const runsData = await runsResp.json();
+    const freshRuns = runsData.runs || [];
+
+    const prevIds = new Set(state.runs.map((r) => r.run_id));
+    state.runs = freshRuns;
+
+    if (!freshRuns.length) return;
+
+    // Sync dropdown options without disrupting user focus if list changed
+    const curOptIds = Array.from(dom.runSelect.options).map((o) => o.value);
+    const freshIds = freshRuns.map((r) => r.run_id);
+    if (JSON.stringify(curOptIds) !== JSON.stringify(freshIds)) {
+      const prevSelected = state.selectedRunId;
+      dom.runSelect.innerHTML = '';
+      for (const r of freshRuns) {
+        dom.runSelect.appendChild(
+          el('option', { value: r.run_id, text: r.display_name || r.run_id })
+        );
+      }
+      const newlyStarted = freshRuns.find((r) => !prevIds.has(r.run_id) && r.status === 'running');
+      const nextTarget =
+        !prevSelected || !freshIds.includes(prevSelected)
+          ? (newlyStarted || freshRuns[0]).run_id
+          : newlyStarted && resolveEpisodeStatus(state.episode?.result).key !== 'running'
+          ? newlyStarted.run_id
+          : prevSelected;
+      dom.runSelect.value = nextTarget;
+      if (nextTarget !== prevSelected) {
+        await loadEpisode(nextTarget);
+        return;
+      }
+    }
+
+    if (!state.selectedRunId) return;
+    const activeRunSummary = freshRuns.find((r) => r.run_id === state.selectedRunId);
+    const curStatus = resolveEpisodeStatus(state.episode?.result).key;
+    if (curStatus !== 'running' && activeRunSummary && activeRunSummary.status !== 'running') {
+      const curStepsLen = (state.episode?.steps || []).length;
+      if (activeRunSummary.decisions === curStepsLen) return;
+    }
+
+    const epResp = await fetch('./episode?' + new URLSearchParams({ run: state.selectedRunId }));
+    if (!epResp.ok) return;
+    const freshEp = await epResp.json();
+    const newSig = episodeSignature(freshEp);
+    if (newSig !== state.lastSignature) {
+      applyLiveEpisodeUpdate(freshEp, newSig);
+    }
+  } catch (_) {
+    // Ignore transient network errors during live polling
+  } finally {
+    livePollInFlight = false;
+  }
+}
+
+function applyLiveEpisodeUpdate(freshEp, newSig) {
+  const oldSteps = state.episode?.steps || [];
+  const newSteps = freshEp.steps || [];
+  const wasFollowingLatest =
+    oldSteps.length === 0 || state.selectedStepIdx >= oldSteps.length - 1;
+
+  state.episode = freshEp;
+  state.lastSignature = newSig;
+
+  // 1. Update Status + Task Description smoothly
+  renderTopModules();
+
+  // 2. Update Tracks timeline in-place WITHOUT rebuilding Visual Observations <img>/<canvas>
+  const oldTracks = dom.obsContainer.querySelector('.rua-tracks-panel');
+  if (oldTracks) {
+    oldTracks.replaceWith(buildMultiTrackPanel(newSteps, freshEp.result || {}));
+  } else {
+    renderLeftPanel();
+  }
+
+  // 3. Attach video if it just became available upon episode completion
+  const vid = primaryVideo();
+  if (vid && vid.url && videoEl.getAttribute('src') !== vid.url) {
+    videoEl.src = vid.url;
+    videoEl.load();
+  }
+
+  // 4. Update right panel model header & append new step cards without losing expanded state
+  const list = document.getElementById('rua-card-list');
+  if (!list || newSteps.length < oldSteps.length) {
+    renderRightPanel();
+  } else {
+    const oldHeader = dom.rightCol.querySelector('.rua-model-header');
+    if (oldHeader) {
+      oldHeader.replaceWith(buildModelHeader(freshEp.meta || {}));
+    }
+    const waitingEl = list.querySelector('.rua-live-waiting');
+    if (waitingEl && newSteps.length > 0) waitingEl.remove();
+
+    if (oldSteps.length > 0) {
+      const lastOldIdx = oldSteps.length - 1;
+      const existingLast = list.querySelector(`.rua-step-card[data-idx="${lastOldIdx}"]`);
+      if (existingLast) {
+        existingLast.replaceWith(buildStepCard(newSteps[lastOldIdx], lastOldIdx));
+      }
+    }
+    for (let i = oldSteps.length; i < newSteps.length; i++) {
+      const card = buildStepCard(newSteps[i], i);
+      card.classList.add('card-live-enter');
+      list.appendChild(card);
+    }
+  }
+
+  // 5. Auto-follow newest incoming Global Step when watching live
+  if (oldSteps.length === 0 && newSteps.length > 0) {
+    try {
+      const reloadBtn = window.parent?.document?.querySelector(
+        'button.reload-button, button[title*="Reload"], button[aria-label*="Reload"]'
+      );
+      if (reloadBtn) reloadBtn.click();
+    } catch (_) {
+      // Cross-origin or standalone iframe; safe to ignore
+    }
+  }
+  if (newSteps.length > 0) {
+    const nextIdx = wasFollowingLatest
+      ? newSteps.length - 1
+      : Math.min(state.selectedStepIdx, newSteps.length - 1);
+    selectStep(nextIdx, { scrollCard: wasFollowingLatest, syncVideo: true });
+  } else {
+    updateLeftVisuals();
+  }
 }
 
 function primaryVideo() {
@@ -536,17 +667,20 @@ function renderLeftPanel() {
   const steps = ep.steps || [];
   const res = ep.result || {};
 
-  const obsPanel = el('section', { className: 'rua-panel' }, [
+  // Fixed 6-viewport 2x3 Visual Observations grid (Row 1: Primary Views, Row 2: Auxiliary Views)
+  const obsPanel = el('section', { className: 'rua-panel rua-obs-panel' }, [
     el('div', { className: 'rua-panel-head' }, [
       blockTitle('visual', 'Visual Observations'),
       el('span', { className: 'rua-panel-sub', id: 'rua-cam-step-sub' }),
     ]),
-    el('div', { className: 'rua-cam-grid' }, [
+    el('div', { className: 'rua-obs-grid-2x3' }, [
       buildCamCard('left_wrist', 'Left Wrist'),
       buildCamCard('egocentric', 'Egocentric'),
       buildCamCard('right_wrist', 'Right Wrist'),
+      buildAuxCard('left_wrist', 'Auxiliary 1'),
+      buildAuxCard('egocentric', 'Auxiliary 2'),
+      buildAuxCard('right_wrist', 'Auxiliary 3'),
     ]),
-    el('div', { className: 'rua-geometry-wrap', id: 'rua-geometry-wrap' }),
   ]);
 
   const timelinePanel = buildMultiTrackPanel(steps, res);
@@ -637,7 +771,7 @@ function buildMultiTrackPanel(steps, res) {
     }
   });
 
-  // Track labels contain ONLY `Model` and `Code` (no trailing durations)
+  // Track labels contain ONLY `Model` and `Exec` (no trailing durations)
   const multitrack = el('div', { className: 'rua-multitrack' }, [
     el('div', { className: 'rua-mt-row rua-mt-ruler-row' }, [
       el('div', {
@@ -657,7 +791,7 @@ function buildMultiTrackPanel(steps, res) {
     el('div', { className: 'rua-mt-row rua-mt-track-row' }, [
       el('div', { className: 'rua-mt-label' }, [
         el('span', { className: 'rua-dot dot-exec' }),
-        'Code',
+        'Exec',
       ]),
       codeLane,
     ]),
@@ -676,7 +810,7 @@ function buildMultiTrackPanel(steps, res) {
     el('span', { className: 'rua-stat-sep', text: '|' }),
     el('div', { className: 'rua-stat-cell' }, [
       el('span', { className: 'rua-dot dot-exec' }),
-      el('span', { className: 'rua-stat-key', text: 'Code:' }),
+      el('span', { className: 'rua-stat-key', text: 'Exec:' }),
       el('span', { className: 'rua-stat-val', text: fmtSec(codeS) }),
       el('span', { className: 'rua-stat-pct', text: `(${codePct}%)` }),
     ]),
@@ -746,110 +880,132 @@ function buildCamCard(slot, title) {
   );
 }
 
+function buildAuxCard(slot, title) {
+  return el(
+    'div',
+    {
+      className: 'rua-cam-card rua-aux-card',
+      onClick: () => {
+        const s = state.episode?.steps?.[state.selectedStepIdx];
+        if (s?.cameras?.depth?.[slot]?.url) {
+          zoomCamera(slot, title, true);
+        }
+      },
+    },
+    [
+      el('div', { className: 'rua-cam-labelbar' }, [
+        el('span', { text: title }),
+      ]),
+      el('div', { className: 'rua-cam-viewport' }, [
+        el('img', { id: `rua-depth-img-${slot}`, alt: title, style: { display: 'none' } }),
+        el('span', {
+          className: 'rua-cam-empty',
+          id: `rua-depth-empty-${slot}`,
+          text: 'No signal',
+        }),
+      ]),
+    ]
+  );
+}
+
 function updateLeftVisuals() {
   const steps = state.episode?.steps || [];
   const s = steps[state.selectedStepIdx];
-  if (!s) return;
+  const sub = document.getElementById('rua-cam-step-sub');
+  const statStep = document.getElementById('rua-stat-step');
+
+  if (!s) {
+    const isRunning = resolveEpisodeStatus(state.episode?.result).key === 'running';
+    if (sub) sub.textContent = isRunning ? 'Waiting for Global Step 1...' : 'Global Step 0 / 0';
+    if (statStep) {
+      statStep.innerHTML = '';
+      statStep.append(
+        el('span', { className: 'rua-stat-key', text: 'Global Step —:' }),
+        el('span', { className: 'rua-stat-val', text: 'M 0.00s / E 0.00s' })
+      );
+    }
+    ['left_wrist', 'egocentric', 'right_wrist'].forEach((slot) => {
+      const img = document.getElementById(`rua-img-${slot}`);
+      const canvas = document.getElementById(`rua-canvas-${slot}`);
+      const empty = document.getElementById(`rua-empty-${slot}`);
+      if (img) img.style.display = 'none';
+      if (canvas) canvas.style.display = 'none';
+      if (empty) {
+        empty.textContent = isRunning ? 'Waiting for stream...' : 'No signal';
+        empty.style.display = 'block';
+      }
+      const dImg = document.getElementById(`rua-depth-img-${slot}`);
+      const dEmpty = document.getElementById(`rua-depth-empty-${slot}`);
+      if (dImg) dImg.style.display = 'none';
+      if (dEmpty) {
+        dEmpty.textContent = isRunning ? 'Waiting for stream...' : 'No signal';
+        dEmpty.style.display = 'block';
+      }
+    });
+    return;
+  }
 
   const pad = String(steps.length).length;
   const stepNumStr = String(s.step).padStart(Math.max(2, pad), '0');
-  const stepTotStr = String(steps.length).padStart(Math.max(2, pad), '0');
 
-  const sub = document.getElementById('rua-cam-step-sub');
   if (sub) {
     sub.textContent = `Global Step ${s.step} / ${steps.length}`;
   }
 
-  const statStep = document.getElementById('rua-stat-step');
   if (statStep) {
     statStep.innerHTML = '';
     statStep.append(
       el('span', { className: 'rua-stat-key', text: `Global Step ${stepNumStr}:` }),
       el('span', {
         className: 'rua-stat-val',
-        text: `M ${fmtSec(s.timing?.think_time_s)} / C ${fmtSec(s.timing?.exec_time_s)}`,
+        text: `M ${fmtSec(s.timing?.think_time_s)} / E ${fmtSec(s.timing?.exec_time_s)}`,
       })
     );
   }
 
   const useCanvas = hasVideoReady();
   const rgb = s.cameras?.rgb || {};
+  const depth = s.cameras?.depth || {};
 
   ['left_wrist', 'egocentric', 'right_wrist'].forEach((slot) => {
     const img = document.getElementById(`rua-img-${slot}`);
     const canvas = document.getElementById(`rua-canvas-${slot}`);
     const empty = document.getElementById(`rua-empty-${slot}`);
-    if (!img || !canvas || !empty) return;
+    if (img && canvas && empty) {
+      const item = rgb[slot];
+      if (useCanvas) {
+        img.style.display = 'none';
+        empty.style.display = 'none';
+        canvas.style.display = 'block';
+        drawVideoFrames();
+      } else if (item && item.url) {
+        canvas.style.display = 'none';
+        empty.style.display = 'none';
+        img.style.display = 'block';
+        if (img.getAttribute('src') !== item.url) img.setAttribute('src', item.url);
+      } else {
+        canvas.style.display = 'none';
+        img.style.display = 'none';
+        empty.textContent = 'No signal';
+        empty.style.display = 'block';
+      }
+    }
 
-    const item = rgb[slot];
-
-    if (useCanvas) {
-      img.style.display = 'none';
-      empty.style.display = 'none';
-      canvas.style.display = 'block';
-      drawVideoFrames();
-    } else if (item && item.url) {
-      canvas.style.display = 'none';
-      empty.style.display = 'none';
-      img.style.display = 'block';
-      if (img.getAttribute('src') !== item.url) img.setAttribute('src', item.url);
-    } else {
-      canvas.style.display = 'none';
-      img.style.display = 'none';
-      empty.style.display = 'block';
+    const dImg = document.getElementById(`rua-depth-img-${slot}`);
+    const dEmpty = document.getElementById(`rua-depth-empty-${slot}`);
+    if (dImg && dEmpty) {
+      const dItem = depth[slot];
+      if (dItem && dItem.url) {
+        dEmpty.style.display = 'none';
+        dImg.style.display = 'block';
+        if (dImg.getAttribute('src') !== dItem.url) dImg.setAttribute('src', dItem.url);
+      } else {
+        dImg.style.display = 'none';
+        dEmpty.textContent = 'No signal';
+        dEmpty.style.display = 'block';
+      }
     }
   });
-
-  // Geometry section
-  const geoWrap = document.getElementById('rua-geometry-wrap');
-  if (geoWrap) {
-    geoWrap.innerHTML = '';
-    const depth = s.cameras?.depth || {};
-    const depthKeys = Object.keys(depth);
-    if (depthKeys.length > 0) {
-      const grid = el('div', { className: 'rua-depth-grid' });
-      [
-        ['left_wrist', 'Left Depth'],
-        ['egocentric', 'Egocentric Depth'],
-        ['right_wrist', 'Right Depth'],
-      ].forEach(([slot, label]) => {
-        const d = depth[slot];
-        grid.appendChild(
-          el(
-            'div',
-            {
-              className: 'rua-cam-card',
-              onClick: () => d && zoomCamera(slot, `Geometry · ${label}`, true),
-            },
-            [
-              el('div', { className: 'rua-cam-labelbar' }, [
-                el('span', { text: label }),
-              ]),
-              el('div', { className: 'rua-cam-viewport' }, [
-                d?.url
-                  ? el('img', { src: d.url, alt: label })
-                  : el('span', { className: 'rua-cam-empty', text: '—' }),
-              ]),
-            ]
-          )
-        );
-      });
-      geoWrap.appendChild(grid);
-    } else {
-      const pqs = s.point_queries || [];
-      geoWrap.appendChild(
-        el('div', { className: 'rua-geometry-placeholder' }, [
-          faIcon('geometry'),
-          el('strong', { text: 'Geometry' }),
-          el('span', {
-            text: pqs.length
-              ? `· ${pqs.length} sampled 3D surface points on this step`
-              : '· Optional depth / geometry input',
-          }),
-        ])
-      );
-    }
-  }
 }
 
 function drawVideoFrames() {
@@ -881,6 +1037,45 @@ function drawVideoFrames() {
 // RIGHT PANEL: Brand Icon + Concrete Model Name + Fixed-Size Cards
 // ======================================================================
 
+function buildModelHeader(meta) {
+  const mInfo = resolveModelInfo(meta.model);
+  const effort = resolveReasoningEffort(meta);
+
+  const iconTile = el(
+    'span',
+    {
+      className: 'rua-provider-icon',
+      title: mInfo.provider,
+    },
+    [mInfo.icon]
+  );
+
+  const effortChip = el(
+    'span',
+    {
+      className: `rua-effort-badge ${effort.cls}`,
+      title: `Reasoning Effort: ${effort.label}`,
+    },
+    [
+      faIcon('effort', 'effort-svg-icon'),
+      el('span', { text: effort.label }),
+    ]
+  );
+
+  // Left-to-right: [Brand Icon] [Model Name] [Reasoning Effort Icon] [Reasoning Effort]
+  return el('div', { className: 'rua-model-header' }, [
+    el('div', { className: 'rua-model-left' }, [
+      iconTile,
+      el('span', {
+        className: 'rua-model-title',
+        text: mInfo.displayModel,
+        title: meta.model || '',
+      }),
+      effortChip,
+    ]),
+  ]);
+}
+
 function renderRightPanel() {
   dom.rightCol.innerHTML = '';
   const ep = state.episode;
@@ -888,36 +1083,21 @@ function renderRightPanel() {
 
   const meta = ep.meta || {};
   const steps = ep.steps || [];
-  const mInfo = resolveModelInfo(meta.model);
-
-  const iconTile = el(
-    'span',
-    {
-      className: 'rua-provider-icon',
-      style: { background: mInfo.bg, borderColor: mInfo.border },
-      title: mInfo.provider,
-    },
-    [mInfo.icon]
-  );
-
-  const header = el('div', { className: 'rua-model-header' }, [
-    el('div', { className: 'rua-model-left' }, [
-      iconTile,
-      el('div', { className: 'rua-model-info' }, [
-        el('span', {
-          className: 'rua-model-title',
-          text: mInfo.displayModel,
-          title: meta.model || '',
-        }),
-        el('span', { className: 'rua-provider-tag', text: mInfo.provider }),
-      ]),
-    ]),
-  ]);
+  const header = buildModelHeader(meta);
 
   const list = el('div', { className: 'rua-card-list', id: 'rua-card-list' });
-  steps.forEach((s, idx) => {
-    list.appendChild(buildStepCard(s, idx));
-  });
+  if (steps.length === 0) {
+    list.appendChild(
+      el('div', {
+        className: 'rua-live-waiting',
+        text: 'Episode running — waiting for Global Step 01...',
+      })
+    );
+  } else {
+    steps.forEach((s, idx) => {
+      list.appendChild(buildStepCard(s, idx));
+    });
+  }
 
   dom.rightCol.append(header, list);
 }
@@ -1138,7 +1318,7 @@ function buildStepCard(s, idx) {
       el('div', { className: 'rua-card-top-right' }, [
         el('span', {
           className: 'rua-card-time',
-          text: `Model ${fmtSec(tm.think_time_s)} · Code ${fmtSec(tm.exec_time_s)}`,
+          text: `Model ${fmtSec(tm.think_time_s)} · Exec ${fmtSec(tm.exec_time_s)}`,
         }),
         expandBtn,
       ]),
@@ -1386,7 +1566,7 @@ function stepBy(delta) {
 function showTip(e, s) {
   dom.tooltip.textContent = `Global Step ${s.step} (${s.llm?.action_name || 'action'}) — Model: ${fmtSec(
     s.timing?.think_time_s
-  )} | Code: ${fmtSec(s.timing?.exec_time_s)}`;
+  )} | Exec: ${fmtSec(s.timing?.exec_time_s)}`;
   dom.tooltip.style.display = 'block';
   moveTip(e);
 }

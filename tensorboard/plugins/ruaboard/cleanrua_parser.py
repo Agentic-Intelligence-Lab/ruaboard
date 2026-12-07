@@ -18,6 +18,8 @@ from typing import Any
 CAMERA_SLOT_MAP = {
     "left_wrist": "left_wrist",
     "wrist_left": "left_wrist",
+    "cam_left_wrist": "left_wrist",
+    "left_hand": "left_wrist",
     "left": "left_wrist",
     "l_wrist": "left_wrist",
     "egocentric": "egocentric",
@@ -25,18 +27,48 @@ CAMERA_SLOT_MAP = {
     "ego": "egocentric",
     "front": "egocentric",
     "top": "egocentric",
+    "overhead": "egocentric",
+    "base": "egocentric",
     "main": "egocentric",
+    "image": "egocentric",
+    "rgb": "egocentric",
     "cam_high": "egocentric",
+    "wrist": "left_wrist",
+    "wrist_image": "left_wrist",
     "right_wrist": "right_wrist",
     "wrist_right": "right_wrist",
+    "cam_right_wrist": "right_wrist",
+    "right_hand": "right_wrist",
     "right": "right_wrist",
     "r_wrist": "right_wrist",
+    "aux_1": "left_wrist",
+    "aux1": "left_wrist",
+    "auxiliary_1": "left_wrist",
+    "auxiliary1": "left_wrist",
+    "aux_2": "egocentric",
+    "aux2": "egocentric",
+    "auxiliary_2": "egocentric",
+    "auxiliary2": "egocentric",
+    "aux_3": "right_wrist",
+    "aux3": "right_wrist",
+    "auxiliary_3": "right_wrist",
+    "auxiliary3": "right_wrist",
 }
 
 
 def canonical_camera_slot(name: str) -> str:
     key = name.strip().lower()
-    return CAMERA_SLOT_MAP.get(key, key)
+    if "." in key:
+        key = key.rsplit(".", 1)[-1]
+    if key in CAMERA_SLOT_MAP:
+        return CAMERA_SLOT_MAP[key]
+    if "left" in key:
+        return "left_wrist"
+    if "right" in key:
+        return "right_wrist"
+    if any(k in key for k in ("head", "ego", "front", "top", "high", "main", "cam0")):
+        return "egocentric"
+    return key
 
 
 def infer_paradigm(algorithm: str) -> str:
@@ -571,6 +603,17 @@ def parse_cleanrua_run(run_dir: str | Path) -> dict[str, Any] | None:
         float(result_ev.get("elapsed_s") or (cum_think + cum_exec)), 2
     )
 
+    raw_effort = (
+        result_ev.get("reasoning_effort")
+        or args.get("reasoning_effort")
+        or reset_ev.get("reasoning_effort")
+    )
+    if not raw_effort:
+        if args.get("enable_thinking") is False:
+            raw_effort = "none"
+        elif str(model).strip().lower() == "codex-session":
+            raw_effort = "high"
+
     meta = {
         "run_dir": str(run_path),
         "run_name": run_path.name,
@@ -582,6 +625,7 @@ def parse_cleanrua_run(run_dir: str | Path) -> dict[str, Any] | None:
         "algorithm": algorithm,
         "paradigm": infer_paradigm(str(algorithm)),
         "model": model,
+        "reasoning_effort": str(raw_effort).strip() if raw_effort else None,
         "commit": result_ev.get("commit") or reset_ev.get("commit"),
         "cameras": raw_cameras,
         "camera_slots": [canonical_camera_slot(c) for c in raw_cameras],

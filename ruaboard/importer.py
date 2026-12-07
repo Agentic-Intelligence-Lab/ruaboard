@@ -1,8 +1,8 @@
 """Importer that converts existing CleanRUA runs into RUABoard event directories.
 
-Uses `RUAWriter.add_xxx()` for every step so imported runs populate both the
-RUABoard main studio page and TensorBoard's native Scalars, Custom Scalars,
-Images, Text, and HParams dashboards.
+Uses `RUAWriter.add_rua_step()` so imported runs populate both the RUABoard
+Studio main page and the categorized `System/*`, `Model/*`, and `Execution/*`
+curves on TensorBoard's native Scalars page.
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from tensorboard.plugins.ruaboard import cleanrua_parser
 from ruaboard.writer import RUAWriter
+from tensorboard.plugins.ruaboard import cleanrua_parser
 
 
 def import_cleanrua_run(
@@ -20,6 +20,7 @@ def import_cleanrua_run(
     *,
     display_name: str | None = None,
     copy_media: bool = False,
+    write_tb_images: bool = False,
     tb_image_stride: int = 3,
 ) -> dict[str, Any]:
     """Convert one CleanRUA run folder (`trajectory.jsonl`) into a RUABoard logdir."""
@@ -35,7 +36,7 @@ def import_cleanrua_run(
     with RUAWriter(
         dst_run_dir,
         display_name=display_name,
-        write_tb_images=True,
+        write_tb_images=write_tb_images,
         tb_image_stride=tb_image_stride,
         link_existing_media=not copy_media,
     ) as writer:
@@ -47,6 +48,7 @@ def import_cleanrua_run(
             requirements=meta.get("requirements"),
             initial_poses=meta.get("initial_poses"),
             model=meta.get("model"),
+            reasoning_effort=meta.get("reasoning_effort"),
             algorithm=meta.get("algorithm"),
             paradigm=meta.get("paradigm"),
             commit=meta.get("commit"),
@@ -80,64 +82,37 @@ def import_cleanrua_run(
                 if "path" in entry
             }
 
-            writer.add_cameras(
-                idx,
-                rgb=rgb_paths,
-                depth=depth_paths,
-                point_queries=s.get("point_queries"),
-                depth_errors=cams.get("depth_errors"),
-                walltime=wt,
-            )
-
             llm = s.get("llm") or {}
-            writer.add_llm_turn(
-                idx,
-                model=llm.get("model"),
-                reasoning=llm.get("reasoning"),
-                intent_summary=llm.get("intent_summary"),
-                content=llm.get("content"),
-                action_name=llm.get("action_name"),
-                action_args=llm.get("action_args"),
-                code=llm.get("code"),
-                usage=llm.get("usage"),
-                point_queries=s.get("point_queries"),
-                bridge=llm.get("bridge"),
-                walltime=wt,
-            )
-
             ex = s.get("execution") or {}
             fr = s.get("frames") or {}
-            writer.add_execution(
-                idx,
-                tool_name=ex.get("tool_name"),
-                ok=bool(ex.get("ok", True)),
-                output=ex.get("output"),
-                error=ex.get("error"),
-                errors=ex.get("errors"),
-                stop_reason=ex.get("stop_reason"),
-                targets_reached=ex.get("targets_reached"),
-                steps=int(ex.get("steps") or 0),
-                start_native_step=fr.get("start_native_step"),
-                native_steps=ex.get("native_steps"),
-                arms=s.get("arms"),
-                keypose_log=ex.get("keypose_log"),
-                grippers=ex.get("grippers"),
-                reward=float(ex.get("reward") or 0.0),
-                terminated=bool(ex.get("terminated", False)),
-                truncated=bool(ex.get("truncated", False)),
-                walltime=wt,
-            )
-
             tm = s.get("timing") or {}
-            writer.add_step_timing(
+
+            writer.add_rua_step(
                 idx,
-                think_time_s=float(tm.get("think_time_s") or 0.0),
+                observation={"rgb": rgb_paths, "depth": depth_paths, "arms": s.get("arms")},
+                model_response={
+                    "model": llm.get("model"),
+                    "reasoning": llm.get("reasoning"),
+                    "content": llm.get("content"),
+                    "action_name": llm.get("action_name"),
+                    "action_args": llm.get("action_args"),
+                    "code": llm.get("code"),
+                    "usage": llm.get("usage"),
+                },
+                execution=ex,
+                model_time_s=float(tm.get("think_time_s") or 0.0),
                 exec_time_s=float(tm.get("exec_time_s") or 0.0),
+                intent_summary=llm.get("intent_summary"),
+                point_queries=s.get("point_queries"),
+                depth_errors=cams.get("depth_errors"),
+                bridge=llm.get("bridge"),
+                start_native_step=fr.get("start_native_step"),
                 walltime=wt,
             )
 
         writer.add_episode_result(
             success=bool(res.get("success", False)),
+            status=res.get("status"),
             score=float(res.get("score") or 0.0),
             stop_reason=str(res.get("stop_reason") or "completed"),
             decisions=int(res.get("decisions") or len(steps)),

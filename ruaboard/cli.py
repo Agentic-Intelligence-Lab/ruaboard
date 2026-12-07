@@ -81,6 +81,10 @@ def main(argv: list[str] | None = None) -> int:
     if not any(a == "--window_title" or a.startswith("--window_title=") for a in args):
         args = ["--window_title=RUABoard", *args]
 
+    # Default reload_interval to 1s for responsive real-time streaming
+    if not any(a == "--reload_interval" or a.startswith("--reload_interval=") for a in args):
+        args = ["--reload_interval=1", *args]
+
     sys.argv = [sys.argv[0], *args]
     from tensorboard import main as tb_main
 
