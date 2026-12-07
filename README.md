@@ -14,8 +14,8 @@ It introduces a dedicated **Studio** landing tab for multimodal agent debugging 
 ## Quick Start
 
 ```bash
-# Editable install (uses existing Python / TensorBoard dependencies in your environment)
-pip install -e . --no-build-isolation --no-deps
+# Install RUABoard package (or build wheel via `pip wheel .`)
+pip install -e .
 
 # Start RUABoard on http://localhost:6006
 ruaboard --logdir /path/to/runs --port 6006
