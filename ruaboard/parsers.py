@@ -658,6 +658,67 @@ class ParsedExecution:
     output_length_chars: int = 0
 
 
+_ERROR_PREFIX_RE = re.compile(
+    r"^(?:Traceback \(most recent call last\):|\[?(?:error|fatal|exception)\]?\s*:|[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault|Timeout)\s*:)",
+    re.IGNORECASE,
+)
+
+_KNOWN_EXEC_META_KEYS = {
+    "ok",
+    "success",
+    "is_error",
+    "isError",
+    "returncode",
+    "exit_code",
+    "output",
+    "stdout",
+    "result",
+    "text",
+    "message",
+    "error",
+    "stderr",
+    "traceback",
+    "exception",
+    "errors",
+    "stop_reason",
+    "targets_reached",
+    "steps",
+    "native_steps",
+    "arms",
+    "reward",
+    "terminated",
+    "truncated",
+    "tool_name",
+    "tool",
+    "exec_time_s",
+    "fps",
+}
+
+
+def _extract_tool_content_text(content: Any) -> str | None:
+    """Extract readable text from OpenAI / Anthropic / MCP `content` payloads."""
+    if content is None:
+        return None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif isinstance(item.get("content"), str):
+                    parts.append(item["content"])
+                else:
+                    parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(p for p in parts if p).strip() or None
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
 def _finalize_execution(ex: ParsedExecution) -> ParsedExecution:
     out_len = len((ex.output or "").strip()) + len((ex.error or "").strip())
     ex.output_length_chars = out_len
@@ -665,14 +726,26 @@ def _finalize_execution(ex: ParsedExecution) -> ParsedExecution:
 
 
 def parse_execution(execution: Any) -> ParsedExecution:
-    """Normalize any execution feedback (dict, JSON str, stdout, Exception, Gym step tuple)."""
+    """Normalize any execution feedback into `ParsedExecution`.
+
+    Supported inputs:
+    - Recommended explicit dict: `{"ok": True, "output": "...", "error": None, "reward": 0.0}`
+    - Arbitrary custom robot/tool dict (e.g. `{"grasped": True, "pos_err": 0.002}`)
+    - OpenAI Tool Message (`{"role": "tool", "content": ...}`), Anthropic `tool_result`,
+      or MCP `CallToolResult` (`{"content": [...], "isError": ...}`)
+    - Gymnasium `env.step()` 4/5-tuple `(obs, reward, terminated, [truncated,] info)`
+    - Status tuple `(ok: bool, output_or_error)`
+    - Plain stdout/error `str` or JSON string, `bool`, `Exception`, or `CompletedProcess`
+    """
     out = ParsedExecution()
     if execution is None:
         return out
 
-    if isinstance(execution, bool):
-        out.ok = execution
-        return out
+    if isinstance(execution, (bool, np.bool_)):
+        out.ok = bool(execution)
+        if not out.ok:
+            out.error = "Execution returned False"
+        return _finalize_execution(out)
 
     if isinstance(execution, BaseException):
         out.ok = False
@@ -695,11 +768,28 @@ def parse_execution(execution: Any) -> ParsedExecution:
             out.error = stderr_str or f"Process exited with code {execution.returncode}"
         return _finalize_execution(out)
 
+    # `(ok: bool, message_or_payload)` 2-tuple common in robot controllers
+    if (
+        isinstance(execution, tuple)
+        and len(execution) == 2
+        and isinstance(execution[0], (bool, np.bool_))
+    ):
+        ok_flag = bool(execution[0])
+        out = parse_execution(execution[1])
+        out.ok = ok_flag
+        if not ok_flag and not out.error:
+            if out.output:
+                out.error, out.output = out.output, None
+            else:
+                out.error = "Execution failed"
+        return _finalize_execution(out)
+
     # Gymnasium `env.step()` 5-tuple `(obs, reward, terminated, truncated, info)` or 4-tuple
     if (
         isinstance(execution, tuple)
         and len(execution) in (4, 5)
         and isinstance(execution[1], (int, float, np.number))
+        and not isinstance(execution[1], (bool, np.bool_))
         and isinstance(execution[2], (bool, np.bool_))
     ):
         if len(execution) == 5:
@@ -725,6 +815,8 @@ def parse_execution(execution: Any) -> ParsedExecution:
 
     if isinstance(execution, str):
         s = execution.strip()
+        if not s:
+            return out
         if s.startswith("{") and s.endswith("}"):
             try:
                 parsed = json.loads(s)
@@ -732,8 +824,12 @@ def parse_execution(execution: Any) -> ParsedExecution:
                     return parse_execution(parsed)
             except Exception:
                 pass
-        out.ok = True
-        out.output = execution
+        if _ERROR_PREFIX_RE.match(s):
+            out.ok = False
+            out.error = execution.strip()
+        else:
+            out.ok = True
+            out.output = execution
         return _finalize_execution(out)
 
     d = _to_plain(execution)
@@ -741,7 +837,48 @@ def parse_execution(execution: Any) -> ParsedExecution:
         out.output = str(d)
         return _finalize_execution(out)
 
-    # If user passed full `obs_next` dict containing `"feedback"`
+    # OpenAI Tool Message: `{"role": "tool", "tool_call_id": ..., "content": ..., "name": ...}`
+    if d.get("role") == "tool" and "content" in d:
+        out = parse_execution(_extract_tool_content_text(d.get("content")))
+        if d.get("name") and not out.tool_name:
+            out.tool_name = str(d["name"])
+        if d.get("is_error") or str(d.get("status") or "").lower() in ("error", "failed"):
+            out.ok = False
+            if not out.error and out.output:
+                out.error, out.output = out.output, None
+        return _finalize_execution(out)
+
+    # Anthropic `tool_result` block: `{"type": "tool_result", "content": ..., "is_error": ...}`
+    if d.get("type") == "tool_result" and ("content" in d or "is_error" in d):
+        out = parse_execution(_extract_tool_content_text(d.get("content")))
+        if d.get("is_error"):
+            out.ok = False
+            if not out.error and out.output:
+                out.error, out.output = out.output, None
+        return _finalize_execution(out)
+
+    # MCP `CallToolResult`: `{"content": [{"type": "text", "text": ...}], "isError": ...}`
+    if "content" in d and (
+        "isError" in d
+        or "structuredContent" in d
+        or (
+            isinstance(d.get("content"), list)
+            and any(isinstance(x, dict) and x.get("type") == "text" for x in d["content"])
+        )
+    ):
+        mcp_payload = (
+            d["structuredContent"]
+            if isinstance(d.get("structuredContent"), dict) and d["structuredContent"]
+            else _extract_tool_content_text(d.get("content"))
+        )
+        out = parse_execution(mcp_payload)
+        if d.get("isError") or d.get("is_error"):
+            out.ok = False
+            if not out.error and out.output:
+                out.error, out.output = out.output, None
+        return _finalize_execution(out)
+
+    # Full `obs_next` dict containing `"feedback"`
     if "feedback" in d and ("cameras" in d or "arms" in d):
         out = parse_execution(d["feedback"])
         if isinstance(d.get("arms"), dict):
@@ -755,12 +892,28 @@ def parse_execution(execution: Any) -> ParsedExecution:
         out.ok = bool(d["ok"])
     elif "success" in d and d["success"] is not None:
         out.ok = bool(d["success"])
+    elif "is_error" in d and d["is_error"] is not None:
+        out.ok = not bool(d["is_error"])
+    elif "isError" in d and d["isError"] is not None:
+        out.ok = not bool(d["isError"])
     elif "returncode" in d and d["returncode"] is not None:
         out.ok = int(d["returncode"]) == 0
-    elif d.get("error") or d.get("traceback") or d.get("exception"):
+    elif "exit_code" in d and d["exit_code"] is not None:
+        out.ok = int(d["exit_code"]) == 0
+    elif isinstance(d.get("status"), str) and d["status"].strip().lower() in {
+        "error",
+        "err",
+        "failed",
+        "failure",
+        "exception",
+        "timeout",
+        "aborted",
+    }:
+        out.ok = False
+    elif d.get("error") or d.get("stderr") or d.get("traceback") or d.get("exception"):
         out.ok = False
 
-    for out_k in ("output", "stdout", "result", "text"):
+    for out_k in ("output", "stdout", "result", "text", "message"):
         val = d.get(out_k)
         if val is not None and val != "":
             out.output = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
@@ -771,6 +924,11 @@ def parse_execution(execution: Any) -> ParsedExecution:
         if val is not None and val != "":
             out.error = str(val)
             break
+
+    if not out.ok and not out.error and isinstance(d.get("message"), str) and d["message"].strip():
+        out.error = d["message"].strip()
+        if out.output == d["message"]:
+            out.output = None
 
     if isinstance(d.get("errors"), dict):
         out.errors = d["errors"]
@@ -799,6 +957,25 @@ def parse_execution(execution: Any) -> ParsedExecution:
         out.terminated = bool(d["terminated"])
     if d.get("truncated") is not None:
         out.truncated = bool(d["truncated"])
+    if isinstance(d.get("exec_time_s"), (int, float)):
+        out.exec_time_s = float(d["exec_time_s"])
+    if isinstance(d.get("fps"), (int, float)):
+        out.fps = float(d["fps"])
+
+    # Fallback: preserve arbitrary user controller dicts (e.g. `{"grasped": True, "pos_err": 0.002}`)
+    if (
+        out.output is None
+        and out.error is None
+        and out.stop_reason is None
+        and out.targets_reached is None
+        and not out.errors
+    ):
+        custom_keys = [k for k, v in d.items() if k not in _KNOWN_EXEC_META_KEYS and v is not None]
+        if custom_keys:
+            compact_d = {k: v for k, v in d.items() if k != "arms" and v is not None}
+            out.output = json.dumps(compact_d, ensure_ascii=False)
+
+    return _finalize_execution(out)
 
     for lat_k, scale in (
         ("exec_time_s", 1.0),

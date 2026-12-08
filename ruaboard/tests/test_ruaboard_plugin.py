@@ -233,3 +233,76 @@ def test_realtime_live_streaming_running_to_success(tmp_path: Path) -> None:
     finally:
         writer.close()
 
+
+def test_execution_formats_and_time_exec_auto_capture(tmp_path: Path) -> None:
+    """Verify arbitrary custom dicts, LLM/MCP tool messages, tuples, and time_exec capture."""
+    from ruaboard.parsers import parse_execution
+
+    # 1. Arbitrary custom robot controller dict (no `output`/`result` key) is preserved as JSON
+    p_custom = parse_execution({"grasped": True, "pos_err": 0.0018, "gripper": 0.32})
+    assert p_custom.ok is True
+    assert '"pos_err": 0.0018' in (p_custom.output or "")
+
+    # 2. OpenAI `role="tool"` message
+    p_oai_tool = parse_execution(
+        {"role": "tool", "tool_call_id": "call_1", "name": "move", "content": '{"ok": true, "output": "done"}'}
+    )
+    assert p_oai_tool.ok is True
+    assert p_oai_tool.tool_name == "move"
+    assert p_oai_tool.output == "done"
+
+    # 3. Anthropic `tool_result` with `is_error=True`
+    p_anth_err = parse_execution(
+        {"type": "tool_result", "tool_use_id": "tu_1", "is_error": True, "content": "Joint limit exceeded"}
+    )
+    assert p_anth_err.ok is False
+    assert p_anth_err.error == "Joint limit exceeded"
+
+    # 4. MCP `CallToolResult` & `(ok, msg)` 2-tuple & plain traceback string
+    p_mcp = parse_execution(
+        {"content": [{"type": "text", "text": "gripper closed"}], "isError": False}
+    )
+    assert p_mcp.ok is True
+    assert p_mcp.output == "gripper closed"
+
+    p_tuple = parse_execution((False, "Collision detected on left wrist"))
+    assert p_tuple.ok is False
+    assert p_tuple.error == "Collision detected on left wrist"
+
+    p_tb_str = parse_execution("Traceback (most recent call last):\nValueError: bad pose")
+    assert p_tb_str.ok is False
+    assert "ValueError: bad pose" in (p_tb_str.error or "")
+
+    # 5. `time_exec(capture_output=True, suppress_errors=True)` zero-variable CaP capture
+    run_dir = tmp_path / "cap_capture_run"
+    rgb = np.zeros((64, 80, 3), dtype=np.uint8)
+    with SummaryWriter(run_dir, task="CaP stdout/error capture test") as writer:
+        with writer.time_exec(capture_output=True):
+            print("gripper=0.31, target_reached=True")
+        writer.add_rua_step(
+            observation=rgb,
+            model_response="```python\nprint('gripper=0.31, target_reached=True')\n```",
+        )
+
+        with writer.time_exec(capture_output=True, suppress_errors=True) as exec_result:
+            print("attempting risky move")
+            raise RuntimeError("Singularity encountered")
+        writer.add_rua_step(
+            observation=rgb,
+            model_response="```python\nrobot.move(bad_target)\n```",
+            execution=exec_result,
+        )
+        writer.add_episode_result(success=False)
+
+    client = _make_tb_client(tmp_path)
+    ep = json.loads(
+        client.get("/data/plugin/ruaboard/episode?run=cap_capture_run").get_data(as_text=True)
+    )
+    assert len(ep["steps"]) == 2
+    assert ep["steps"][0]["execution"]["ok"] is True
+    assert "gripper=0.31" in ep["steps"][0]["execution"]["output"]
+    assert ep["steps"][1]["execution"]["ok"] is False
+    assert "attempting risky move" in (ep["steps"][1]["execution"]["output"] or "")
+    assert "RuntimeError: Singularity encountered" in ep["steps"][1]["execution"]["error"]
+
+

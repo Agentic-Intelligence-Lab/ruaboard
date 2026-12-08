@@ -6,12 +6,13 @@ from ruaboard.parsers import (
     parse_model_response,
     parse_observation,
 )
-from ruaboard.writer import RUAWriter
+from ruaboard.writer import ExecCapture, RUAWriter
 
 # Drop-in alias for scripts using `from ruaboard import SummaryWriter`
 SummaryWriter = RUAWriter
 
 __all__ = [
+    "ExecCapture",
     "RUAWriter",
     "SummaryWriter",
     "import_cleanrua_run",

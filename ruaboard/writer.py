@@ -31,11 +31,13 @@ Out of the box, RUABoard generates ONLY two clean tabs:
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any, Iterator
 
@@ -52,6 +54,45 @@ from tensorboard.plugins.ruaboard import cleanrua_parser
 from tensorboard.plugins.ruaboard import metadata as rua_metadata
 from tensorboard.plugins.ruaboard import summary as rua_summary
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
+
+
+class _TeeStream:
+    """Tee writes to both the original terminal stream and an in-memory buffer."""
+
+    def __init__(self, primary: Any, buf: io.StringIO) -> None:
+        self._primary = primary
+        self._buf = buf
+
+    def write(self, s: str) -> int:
+        self._buf.write(s)
+        if self._primary is not None:
+            return self._primary.write(s)
+        return len(s)
+
+    def flush(self) -> None:
+        if self._primary is not None and hasattr(self._primary, "flush"):
+            self._primary.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._primary, name)
+
+
+@dataclass
+class ExecCapture:
+    """Captured execution feedback returned by `with writer.time_exec(...):`."""
+
+    ok: bool = True
+    output: str | None = None
+    error: str | None = None
+    elapsed_s: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "output": self.output,
+            "error": self.error,
+            "exec_time_s": self.elapsed_s,
+        }
 
 
 def _colorize_metric_depth(depth_m: np.ndarray) -> np.ndarray:
@@ -135,6 +176,7 @@ class RUAWriter:
         self._cum_reward = 0.0
         self._pending_model_time_s: float | None = None
         self._pending_exec_time_s: float | None = None
+        self._pending_exec_capture: dict[str, Any] | None = None
         self._step_timings: dict[int, dict[str, float]] = {}
 
         resolved_instruction = instruction if instruction is not None else (task or "")
@@ -195,14 +237,60 @@ class RUAWriter:
             self._pending_model_time_s = (self._pending_model_time_s or 0.0) + dt
 
     @contextlib.contextmanager
-    def time_exec(self) -> Iterator[None]:
-        """Measure tool / program / robot execution latency for the next `add_rua_step()` call."""
+    def time_exec(
+        self,
+        *,
+        capture_output: bool = False,
+        suppress_errors: bool = False,
+    ) -> Iterator[ExecCapture]:
+        """Measure execution latency and optionally capture `stdout`/`stderr`/exceptions.
+
+        Args:
+            capture_output: If True, tees `stdout` and `stderr` during the block (still
+                printing to the terminal) so Code-as-Policies `exec(code)` calls without
+                an explicit return value are automatically captured for `add_rua_step()`.
+            suppress_errors: If True, catches exceptions raised inside the block, marks
+                the step as `ok=False` with the exception message, and lets the agent
+                loop continue cleanly.
+        """
+        cap = ExecCapture()
+        out_buf = io.StringIO() if capture_output else None
+        err_buf = io.StringIO() if capture_output else None
         t0 = time.perf_counter()
-        try:
-            yield
-        finally:
-            dt = max(0.0, time.perf_counter() - t0)
-            self._pending_exec_time_s = (self._pending_exec_time_s or 0.0) + dt
+        with contextlib.ExitStack() as stack:
+            if capture_output and out_buf is not None and err_buf is not None:
+                stack.enter_context(contextlib.redirect_stdout(_TeeStream(sys.stdout, out_buf)))
+                stack.enter_context(contextlib.redirect_stderr(_TeeStream(sys.stderr, err_buf)))
+            try:
+                yield cap
+            except BaseException as exc:
+                cap.ok = False
+                err_msg = f"{type(exc).__name__}: {exc}"
+                if err_buf is not None and err_buf.getvalue().strip():
+                    err_msg = f"{err_buf.getvalue().strip()}\n{err_msg}"
+                cap.error = err_msg
+                if not suppress_errors or not isinstance(exc, Exception):
+                    raise
+            finally:
+                dt = max(0.0, time.perf_counter() - t0)
+                cap.elapsed_s = dt
+                self._pending_exec_time_s = (self._pending_exec_time_s or 0.0) + dt
+                if out_buf is not None:
+                    stdout_txt = out_buf.getvalue().strip()
+                    stderr_txt = err_buf.getvalue().strip() if err_buf is not None else ""
+                    if stdout_txt and cap.output is None:
+                        cap.output = stdout_txt
+                    if stderr_txt:
+                        if not cap.ok and not cap.error:
+                            cap.error = stderr_txt
+                        elif cap.ok:
+                            cap.output = (
+                                f"{cap.output}\n{stderr_txt}".strip()
+                                if cap.output
+                                else stderr_txt
+                            )
+                if capture_output or not cap.ok or cap.output is not None or cap.error is not None:
+                    self._pending_exec_capture = cap.to_dict()
 
     # Backward-compatible alias
     time_code = time_exec
@@ -326,6 +414,11 @@ class RUAWriter:
             self._auto_step = max(self._auto_step, step)
 
         # 1. Parse observation, model_response, and execution via built-in parsers
+        pending_capture = self._pending_exec_capture
+        self._pending_exec_capture = None
+        if execution is None and pending_capture is not None:
+            execution = pending_capture
+
         p_obs = parse_observation(observation)
         p_resp = parse_model_response(model_response)
         p_exec = parse_execution(execution)

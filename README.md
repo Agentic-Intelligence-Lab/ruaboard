@@ -24,16 +24,16 @@ with SummaryWriter("runs/exp_01/episode_001", task="Stack the three bowls togeth
         obs = get_observation()
 
         with writer.time_model():
-            reply = client.chat.completions.create(...)
+            model_response = client.chat.completions.create(...)
 
         with writer.time_exec():
-            result = execute_action(reply)
+            exec_result = execute_action(model_response)
 
         writer.add_rua_step(
-            step,                  # int (optional; auto-increments if omitted)
-            observation=obs,       # Gym obs dict, {view: img} dict, image list, or single image
-            model_response=reply,  # OpenAI / Anthropic / Gemini response, message dict, or Markdown str
-            execution=result,      # feedback str/dict, Exception, CompletedProcess, or env.step() tuple
+            step,                           # int (optional; auto-increments if omitted)
+            observation=obs,                # Gym obs dict, {view: img} dict, image list, or single image
+            model_response=model_response,  # OpenAI / Anthropic / Gemini response, message dict, or Markdown str
+            execution=exec_result,          # tool message, feedback str/dict, Exception, or env.step() tuple
         )
 
     writer.add_episode_result(success=True)
@@ -45,11 +45,28 @@ Start the dashboard server and open `http://localhost:6006` in your browser to m
 ruaboard --logdir runs --port 6006
 ```
 
+## Supported Input Formats
+
+`writer.add_rua_step()` accepts native objects from common LLM SDKs, simulation environments, and robot controllers without manual unpacking:
+
+| Argument | Accepted Native Types | Recommended Explicit Schema |
+| :--- | :--- | :--- |
+| `observation` | Single image (`ndarray` / `Tensor` / `PIL` / path), list of up to 6 images, flat `{view: img}` dict, or nested Gym `{"cameras": ...}` dict | `{"rgb": {"left_wrist": ..., "egocentric": ..., "right_wrist": ...}, "aux": {...}}` |
+| `model_response` | OpenAI (`ChatCompletion` / `Responses`), Anthropic (`Message`), Gemini (`GenerateContentResponse`), assistant message dict, or Markdown `str` (`<think>` + fenced code) | `{"model": "...", "reasoning": "...", "action_name": "...", "action_args": {...}, "code": "..."}` |
+| `execution` | Tool feedback message (OpenAI `role="tool"`, Anthropic `tool_result`, MCP `CallToolResult`), Gym `env.step()` tuple, `(ok, msg)` tuple, `CompletedProcess`, `Exception`, `str`, `bool`, or any custom controller `dict` | `{"ok": True, "output": "...", "error": None}` *(optional `"reward": 1.0`)* |
+
+For Code-as-Policies loops that run `exec(code)` directly without returning a result object, enable automatic `stdout`/`stderr` and exception capture on `time_exec()`:
+
+```python
+with writer.time_exec(capture_output=True, suppress_errors=True) as exec_result:
+    exec(code, env_scope)
+```
+
 
 ## Usage Examples
 We provide usage examples of RUABoard for representative RUA projects:
 - [RUABoard for CleanRUA]()
-- [RUABoard for FastRUA]()
+- [RUABoard for Fast-RUA]()
 - [RUABoard for uni-robot-agent]()
 
 ## Cite Us
