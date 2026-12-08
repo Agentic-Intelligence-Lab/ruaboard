@@ -76,7 +76,7 @@ If you use RUABoard in your research, please cite us via:
 ```bibtex
 @misc{ruaboard2026yuan,
   title        = {RUABoard: Visual Inspection Dashboard for Robot-Use Agents},
-  author       = {Mingqi Yuan, Yuanbo Yang, Hao Zhang, Jiayu Chen},
+  author       = {Mingqi Yuan, Yuanbo Yang, Jiayu Chen},
   year         = {2026},
   howpublished = {\url{https://github.com/Agentic-Intelligence-Lab/ruaboard}},
 }
