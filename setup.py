@@ -11,7 +11,7 @@ setup(
     description="TensorBoard-based Studio Dashboard & Structured Logger for Robot-Use Agents",
     long_description=(ROOT / "README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",
-    url="https://github.com/friedrichyuan/ruaboard",
+    url="https://github.com/Agentic-Intelligence-Lab/ruaboard",
     license="Apache-2.0",
     python_requires=">=3.10",
     packages=find_packages(

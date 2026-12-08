@@ -9,7 +9,7 @@
 Clone the repository and install `ruaboard` from source:
 
 ```bash
-git clone https://github.com/friedrichyuan/ruaboard.git
+git clone https://github.com/Agentic-Intelligence-Lab/ruaboard.git
 cd ruaboard
 pip install -e .
 ```
@@ -78,7 +78,7 @@ If you use RUABoard in your research, please cite us via:
   title        = {RUABoard: Visual Inspection Dashboard for Robot-Use Agents},
   author       = {Mingqi Yuan, Yuanbo Yang, Hao Zhang, Jiayu Chen},
   year         = {2026},
-  howpublished = {\url{https://github.com/friedrichyuan/ruaboard}},
+  howpublished = {\url{https://github.com/Agentic-Intelligence-Lab/ruaboard}},
 }
 ```
 
