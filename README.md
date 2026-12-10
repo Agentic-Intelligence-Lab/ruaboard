@@ -78,35 +78,6 @@ We provide usage examples of RUABoard for representative RUA projects:
 - [RUABoard for Fast-RUA]()
 - [RUABoard for uni-robot-agent]()
 
-## Releasing to PyPI (maintainers)
-
-Set the next version in `ruaboard/__init__.py`, then run from this repository:
-
-```bash
-python -m pip install build twine
-python scripts/release.py             # Build and test; no upload
-python scripts/release.py --publish   # Build, test, upload, and verify PyPI hashes
-```
-
-The command builds a wheel from the source archive, installs it in a temporary
-virtual environment, and runs the installation tests outside the checkout.
-Only the two freshly built artifacts are copied to `dist/` and uploaded; old
-artifacts in that directory are never uploaded. Use `--output-dir PATH` to save
-artifacts elsewhere. A failed build or test stops publication. An existing PyPI
-version is rejected before building; choose a new version for each release.
-
-For uploads, configure `TWINE_USERNAME=__token__` and `TWINE_PASSWORD`, or use
-`~/.pypirc` (keep its file permissions at `600`):
-
-```ini
-[pypi]
-username = __token__
-password = <your PyPI API token>
-```
-
-The tool uses the `pypi` repository configuration so credentials in `~/.pypirc`
-are picked up correctly. It does not commit changes, create tags, or push Git.
-
 ## Cite Us
 
 If you use RUABoard in your research, please cite us via:
