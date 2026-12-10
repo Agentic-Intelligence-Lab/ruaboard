@@ -71,6 +71,58 @@ def _run_import(argv: list[str]) -> int:
     return 0
 
 
+def _quiet_global_init(main_lib) -> None:
+    """Run TensorBoard's global init while dropping the TensorFlow-not-found notice."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(buf):
+            main_lib.global_init()
+    finally:
+        for line in buf.getvalue().splitlines(keepends=True):
+            if "TensorFlow installation not found" not in line:
+                sys.stderr.write(line)
+
+
+def _install_ruaboard_branding(program) -> None:
+    """Replace TensorBoard's startup chatter with the RUABoard banner."""
+    from ruaboard.banner import print_banner
+
+    program._DATA_SERVER_ADVISORY_MESSAGE = ""
+
+    def _print_serving_message(server) -> None:
+        flags = server._flags
+        print_banner(
+            server.get_url(),
+            localhost_only=flags.host is None and not flags.bind_all,
+        )
+
+    program.WerkzeugServer.print_serving_message = _print_serving_message
+
+
+def _serve() -> None:
+    import importlib
+
+    from absl import app
+
+    # Import real submodules (not `tensorboard`'s lazy attribute proxies) so patches stick.
+    default = importlib.import_module("tensorboard.default")
+    main_lib = importlib.import_module("tensorboard.main_lib")
+    program = importlib.import_module("tensorboard.program")
+    base_plugin = importlib.import_module("tensorboard.plugins.base_plugin")
+
+    _quiet_global_init(main_lib)
+    _install_ruaboard_branding(program)
+    tb = program.TensorBoard(plugins=default.get_plugins())
+    try:
+        app.run(tb.main, flags_parser=tb.configure)
+    except base_plugin.FlagsError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_local_tensorboard_first()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -86,9 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         args = ["--reload_interval=1", *args]
 
     sys.argv = [sys.argv[0], *args]
-    from tensorboard import main as tb_main
-
-    tb_main.run_main()
+    _serve()
     return 0
 
 

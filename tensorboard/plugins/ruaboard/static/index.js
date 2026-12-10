@@ -584,9 +584,15 @@ function applyLiveEpisodeUpdate(freshEp, newSig) {
   }
 }
 
+function isTiledVideo(v) {
+  return Boolean(
+    v && (v.slot === 'tiled' || v.camera === 'tiled' || (v.tiled_slots || []).length > 1)
+  );
+}
+
 function primaryVideo() {
   const vids = state.episode?.videos || [];
-  return vids.find((v) => v.slot === 'tiled') || vids[0] || null;
+  return vids.find(isTiledVideo) || vids[0] || null;
 }
 
 function hasVideoReady() {
@@ -1016,15 +1022,16 @@ function drawVideoFrames() {
   if (!vw || !vh) return;
 
   const slots = vid.tiled_slots || ['egocentric', 'left_wrist', 'right_wrist'];
+  const tiled = isTiledVideo(vid);
   const tileW = vw / Math.max(1, slots.length);
 
   ['left_wrist', 'egocentric', 'right_wrist'].forEach((slot) => {
     const canvas = document.getElementById(`rua-canvas-${slot}`);
     if (!canvas) return;
     const idx = slots.indexOf(slot);
-    if (idx < 0 && vid.slot !== slot) return;
-    const sx = vid.slot === 'tiled' ? idx * tileW : 0;
-    const sw = vid.slot === 'tiled' ? tileW : vw;
+    if (tiled ? idx < 0 : vid.slot !== slot) return;
+    const sx = tiled ? idx * tileW : 0;
+    const sw = tiled ? tileW : vw;
     if (canvas.width !== Math.round(sw) || canvas.height !== vh) {
       canvas.width = Math.round(sw);
       canvas.height = vh;

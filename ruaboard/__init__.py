@@ -1,5 +1,7 @@
 """RUABoard: TensorBoard-based Studio Dashboard & Painless Logger for Robot-Use Agents."""
 
+__version__ = "0.1.0"
+
 from ruaboard.importer import import_cleanrua_directory, import_cleanrua_run
 from ruaboard.parsers import (
     parse_execution,

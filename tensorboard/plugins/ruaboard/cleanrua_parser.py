@@ -370,6 +370,7 @@ def parse_cleanrua_run(run_dir: str | Path) -> dict[str, Any] | None:
             videos.append(
                 {
                     "camera": "tiled",
+                    "slot": "tiled",
                     "path": str(mp4),
                     "rel_path": str(mp4.relative_to(run_path)),
                     "fps": 25.0,
