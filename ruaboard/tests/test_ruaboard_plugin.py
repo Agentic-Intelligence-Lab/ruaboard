@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,36 @@ def _make_tb_client(logdir: Path) -> Client:
         deprecated_mux,
     )
     return Client(app)
+
+
+def test_duplicate_plugin_registrations_do_not_prevent_startup(monkeypatch, tmp_path: Path) -> None:
+    # Reproduce RUABoard and upstream TensorBoard registering the same projector
+    # entry point, as well as a dynamic registration of the built-in RUA loader.
+    registrations = [
+        EntryPoint(
+            name="projector",
+            value="tensorboard.plugins.projector.projector_plugin:ProjectorPlugin",
+            group="tensorboard_plugins",
+        ),
+        EntryPoint(
+            name="projector",
+            value="tensorboard.plugins.projector.projector_plugin:ProjectorPlugin",
+            group="tensorboard_plugins",
+        ),
+        EntryPoint(
+            name="ruaboard",
+            value="tensorboard.plugins.ruaboard.plugin:RUABoardPluginLoader",
+            group="tensorboard_plugins",
+        ),
+    ]
+    monkeypatch.setattr(tb_default, "_iter_entry_points", lambda group: registrations)
+
+    client = _make_tb_client(tmp_path)
+    plugins = client.get("/data/plugins_listing").get_json()
+    assert list(plugins)[0] == "ruaboard"
+    assert plugins["ruaboard"]["enabled"] is True
+    assert "scalars" in plugins
+    assert client.get("/data/plugin/projector/index.js").status_code == 200
 
 
 def test_painless_api_parsers_and_only_studio_scalars_tabs(tmp_path: Path) -> None:

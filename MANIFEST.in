@@ -1,6 +1,12 @@
 include LICENSE
 include AUTHORS
 include README.md
+include pyproject.toml
+recursive-include ruaboard/tests *.py
+include scripts/release.py
+recursive-include tests *.py
 include tensorboard/webfiles.zip
 recursive-include tensorboard/plugins/ruaboard/static *
 recursive-include tensorboard/plugins/projector/tf_projector_plugin *.js *.html
+global-exclude *.py[cod]
+global-exclude __pycache__

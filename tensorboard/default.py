@@ -83,11 +83,15 @@ def get_plugins():
     """
     static = get_static_plugins()
     seen = {p if isinstance(p, type) else type(p) for p in static}
-    dynamic = [
-        p
-        for p in get_dynamic_plugins()
-        if (p if isinstance(p, type) else type(p)) not in seen
-    ]
+    dynamic = []
+    for plugin in get_dynamic_plugins():
+        plugin_type = plugin if isinstance(plugin, type) else type(plugin)
+        if plugin_type in seen:
+            continue
+        # Multiple distributions can register the same dynamic plugin (for
+        # example, both RUABoard and TensorBoard register ProjectorPlugin).
+        seen.add(plugin_type)
+        dynamic.append(plugin)
     return static + dynamic
 
 

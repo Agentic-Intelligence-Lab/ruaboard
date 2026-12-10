@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -126,6 +125,11 @@ def _serve() -> None:
 def main(argv: list[str] | None = None) -> int:
     _ensure_local_tensorboard_first()
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--version"]:
+        from ruaboard import __version__
+
+        print(f"RUABoard {__version__}")
+        return 0
     if args and args[0] == "import":
         return _run_import(args[1:])
 

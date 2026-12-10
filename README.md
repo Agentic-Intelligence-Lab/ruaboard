@@ -2,17 +2,23 @@
 
 **RUABoard** is a visual inspection dashboard and zero-boilerplate logger for **Robot-Use Agents (RUA)**, built directly on top of [TensorBoard](https://github.com/tensorflow/tensorboard). 
 
-<img alt="RUABoard Studio and Scalars in action" src="assets/demo.gif" width="100%" />
+<img alt="RUABoard Studio and Scalars in action" src="https://raw.githubusercontent.com/Agentic-Intelligence-Lab/ruaboard/master/assets/demo.gif" width="100%" />
 
 ## Quick Start
 
-Clone the repository and install `ruaboard` from source:
+RUABoard requires **Python 3.10 or newer**. Install it in a dedicated virtual
+environment: this distribution includes its customized `tensorboard` Python
+package, so installing upstream `tensorboard` or `tb-nightly` in the same
+environment can overwrite its files. TensorFlow, PyTorch, Node.js, and Bazel are
+not required; the dashboard assets and generated Protobuf modules are bundled.
+
+Install from [PyPI](https://pypi.org/project/ruaboard/):
 
 ```bash
-git clone https://github.com/Agentic-Intelligence-Lab/ruaboard.git
-cd ruaboard
-pip install -e .
+pip install ruaboard
 ```
+
+To upgrade an existing installation, run `pip install --upgrade ruaboard`.
 
 Log episodes in Python with `SummaryWriter`, using the same familiar pattern as TensorBoard. At each step, pass the raw `observation`, `model_response`, and `execution` output directly to `writer.add_rua_step()`. Then, RUABoard will automatically parse visual streams, model reasoning, actions, execution feedback, and scalar metrics:
 
@@ -45,6 +51,9 @@ Start the dashboard server and open `http://localhost:6006` in your browser to m
 ruaboard --logdir runs --port 6006
 ```
 
+`python -m ruaboard --logdir runs --port 6006` is equivalent. Both entry points
+work from any directory after installation.
+
 ## Supported Input Formats
 
 `writer.add_rua_step()` accepts native objects from common LLM SDKs, simulation environments, and robot controllers without manual unpacking:
@@ -68,6 +77,35 @@ We provide usage examples of RUABoard for representative RUA projects:
 - [RUABoard for CleanRUA]()
 - [RUABoard for Fast-RUA]()
 - [RUABoard for uni-robot-agent]()
+
+## Releasing to PyPI (maintainers)
+
+Set the next version in `ruaboard/__init__.py`, then run from this repository:
+
+```bash
+python -m pip install build twine
+python scripts/release.py             # Build and test; no upload
+python scripts/release.py --publish   # Build, test, upload, and verify PyPI hashes
+```
+
+The command builds a wheel from the source archive, installs it in a temporary
+virtual environment, and runs the installation tests outside the checkout.
+Only the two freshly built artifacts are copied to `dist/` and uploaded; old
+artifacts in that directory are never uploaded. Use `--output-dir PATH` to save
+artifacts elsewhere. A failed build or test stops publication. An existing PyPI
+version is rejected before building; choose a new version for each release.
+
+For uploads, configure `TWINE_USERNAME=__token__` and `TWINE_PASSWORD`, or use
+`~/.pypirc` (keep its file permissions at `600`):
+
+```ini
+[pypi]
+username = __token__
+password = <your PyPI API token>
+```
+
+The tool uses the `pypi` repository configuration so credentials in `~/.pypirc`
+are picked up correctly. It does not commit changes, create tags, or push Git.
 
 ## Cite Us
 

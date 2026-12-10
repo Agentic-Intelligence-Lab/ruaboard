@@ -1,3 +1,73 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "ruaboard"
+dynamic = ["version"]
+description = "TensorBoard-based Studio Dashboard & Structured Logger for Robot-Use Agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "AUTHORS"]
+authors = [{name = "Mingqi Yuan, Yuanbo Yang, Jiayu Chen"}]
+keywords = ["robotics", "tensorboard", "dashboard", "logging"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "absl-py>=0.4",
+    "grpcio>=1.74.0,<2.0",
+    "markdown>=2.6.8",
+    "numpy>=1.20.0",
+    "packaging",
+    "pillow>=8.0.0",
+    # Checked-in *_pb2.py files were generated with protoc 6.31.1.
+    "protobuf>=6.31.1,<8.0.0",
+    "setuptools>=41.0.0",
+    "tensorboard-data-server>=0.7.0,<0.8.0",
+    "werkzeug>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.2", "pytest>=7", "twine>=6"]
+
+[project.urls]
+Homepage = "https://github.com/Agentic-Intelligence-Lab/ruaboard"
+Repository = "https://github.com/Agentic-Intelligence-Lab/ruaboard"
+Issues = "https://github.com/Agentic-Intelligence-Lab/ruaboard/issues"
+
+[project.scripts]
+ruaboard = "ruaboard.cli:main"
+
+[project.entry-points.tensorboard_plugins]
+ruaboard = "tensorboard.plugins.ruaboard.plugin:RUABoardPluginLoader"
+projector = "tensorboard.plugins.projector.projector_plugin:ProjectorPlugin"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "ruaboard.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["ruaboard", "ruaboard.*", "tensorboard", "tensorboard.*"]
+exclude = ["ruaboard.tests", "ruaboard.tests.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+tensorboard = ["webfiles.zip"]
+"tensorboard.plugins.ruaboard" = ["static/*.js", "static/*.css", "static/*.svg", "static/icons/*.svg"]
+"tensorboard.plugins.projector" = [
+    "tf_projector_plugin/index.js",
+    "tf_projector_plugin/projector_binary.html",
+    "tf_projector_plugin/projector_binary.js",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["ruaboard/tests", "tests"]

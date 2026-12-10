@@ -1,0 +1,64 @@
+name: Package
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+            artifact: wheel
+          - os: ubuntu-latest
+            python: "3.14"
+            artifact: sdist
+          - os: ubuntu-latest
+            python: "3.11"
+            artifact: editable
+          - os: macos-latest
+            python: "3.12"
+            artifact: wheel
+          - os: windows-latest
+            python: "3.12"
+            artifact: wheel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and check distributions
+        run: |
+          python -m pip install build twine pytest
+          python -m pytest -q tests
+          python -m build
+          python -m twine check dist/*
+      - name: Install artifact into a clean environment and test outside checkout
+        shell: python
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+          import venv
+
+          root = Path.cwd()
+          with tempfile.TemporaryDirectory() as directory:
+              work = Path(directory)
+              venv.create(work / "venv", with_pip=True)
+              python = work / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+              if os.environ["ARTIFACT"] == "editable":
+                  install_args = ["-e", str(root)]
+              else:
+                  pattern = "*.whl" if os.environ["ARTIFACT"] == "wheel" else "*.tar.gz"
+                  artifact, = (root / "dist").glob(pattern)
+                  install_args = [str(artifact)]
+              subprocess.run([str(python), "-m", "pip", "install", *install_args, "pytest"], check=True, cwd=work)
+              subprocess.run([str(python), "-m", "pip", "check"], check=True, cwd=work)
+              shutil.copytree(root / "ruaboard/tests", work / "tests")
+              subprocess.run([str(python), "-m", "pytest", "-q", "tests"], check=True, cwd=work)
