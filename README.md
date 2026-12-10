@@ -6,13 +6,7 @@
 
 ## Quick Start
 
-RUABoard requires **Python 3.10 or newer**. Install it in a dedicated virtual
-environment: this distribution includes its customized `tensorboard` Python
-package, so installing upstream `tensorboard` or `tb-nightly` in the same
-environment can overwrite its files. TensorFlow, PyTorch, Node.js, and Bazel are
-not required; the dashboard assets and generated Protobuf modules are bundled.
-
-Install from [PyPI](https://pypi.org/project/ruaboard/):
+RUABoard requires **Python 3.10 or newer**. Install it from [PyPI](https://pypi.org/project/ruaboard/):
 
 ```bash
 pip install ruaboard
