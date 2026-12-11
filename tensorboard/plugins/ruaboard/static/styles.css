@@ -112,13 +112,19 @@ body {
   }
 }
 
-/* 1. Top Row: Two-Row Episode Block + Enriched Two-Row Status Block */
+/* Episode and Status */
 .rua-top-row {
   display: grid;
   grid-template-columns: minmax(0, 52fr) minmax(365px, 48fr);
   gap: 8px;
   min-height: 72px;
   flex-shrink: 0;
+}
+
+@media (max-width: 580px) {
+  .rua-top-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .rua-episode-block,
@@ -141,6 +147,12 @@ body {
   justify-content: space-between;
   gap: 8px;
   min-height: 20px;
+}
+
+.rua-episode-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(76px, 32%, 120px);
+  gap: 6px;
 }
 
 .rua-select {
@@ -167,6 +179,22 @@ body {
   background: var(--bg-surface);
 }
 
+.rua-run-filter {
+  padding-inline: 8px;
+  cursor: text;
+}
+
+.rua-run-filter[aria-invalid="true"] {
+  border-color: var(--status-err);
+}
+
+.rua-run-filter-error {
+  color: var(--status-err);
+  font-size: 11.5px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .rua-status-badge {
   display: inline-flex;
   align-items: center;
@@ -182,18 +210,24 @@ body {
 }
 
 .rua-status-health {
-  display: grid;
-  grid-template-columns: minmax(0, 0.85fr) auto minmax(0, 1.05fr) auto minmax(0, 1.1fr);
+  container-type: inline-size;
+  display: flex;
   align-items: center;
+  gap: 4px;
   height: 30px;
-  padding: 0 4px;
+  padding: 0 6px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-light);
   border-radius: 6px;
-  font-family: var(--font-mono);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   min-width: 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.rua-status-health:empty {
+  visibility: hidden;
 }
 
 .rua-status-cell {
@@ -201,10 +235,43 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 0;
-  padding: 0 3px;
+  flex: 1 0 auto;
   white-space: nowrap;
-  overflow: hidden;
+}
+
+.rua-status-health .rua-stat-sep {
+  color: var(--text-muted);
+  padding: 0;
+}
+
+.rua-status-health .rua-status-badge,
+.rua-status-steps .rua-stat-val,
+.rua-status-summary {
+  font-family: var(--font-mono);
+}
+
+@container (max-width: 450px) {
+  .rua-status-steps {
+    flex-direction: column;
+    gap: 1px;
+    line-height: 1.1;
+  }
+
+  .rua-status-steps .rua-stat-key {
+    font-size: 10.5px;
+  }
+}
+
+@container (max-width: 365px) {
+  .rua-status-summary {
+    flex-direction: column;
+    gap: 1px;
+    line-height: 1.1;
+  }
+
+  .rua-status-summary .rua-health-dotsep {
+    display: none;
+  }
 }
 
 .rua-health-dotsep {
@@ -214,13 +281,11 @@ body {
 }
 
 .rua-health-ok {
-  font-family: var(--font-mono);
   font-weight: 700;
   color: var(--text-main);
 }
 
 .rua-health-err {
-  font-family: var(--font-mono);
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -685,19 +750,25 @@ body {
 .rua-model-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border-light);
   background: var(--bg-surface);
   flex-shrink: 0;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.rua-model-header:focus-visible {
+  outline: 2px solid var(--tech-exec);
+  outline-offset: -2px;
 }
 
 .rua-model-left {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .rua-provider-icon {
@@ -722,6 +793,7 @@ body {
 }
 
 .rua-model-title {
+  max-inline-size: 24ch;
   font-family: var(--font-mono);
   font-size: 13.5px;
   font-weight: 700;
@@ -784,6 +856,104 @@ body {
   background: var(--bg-subtle);
   border-color: var(--border-mid);
   color: var(--text-secondary);
+}
+
+.rua-token-report {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 5px;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.rua-token-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.rua-token-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rua-token-count {
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.rua-token-distribution:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-start: 3px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rua-token-input-label {
+  color: #1e40af;
+}
+
+.rua-token-output-label {
+  color: #92400e;
+}
+
+.rua-token-direction-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.rua-token-axis {
+  display: flex;
+  flex: 0 0 72px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-track);
+}
+
+.rua-token-segment {
+  flex: 0 0 0;
+}
+
+.rua-token-input {
+  background: #2563eb;
+}
+
+.rua-token-output {
+  background: #f59e0b;
+}
+
+@media (max-width: 400px) {
+  .rua-model-header {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .rua-model-left {
+    gap: 6px;
+  }
+
+  .rua-model-title {
+    max-inline-size: 10ch;
+  }
+
+  .rua-token-report {
+    gap: 6px;
+    padding-inline-start: 6px;
+  }
 }
 
 /* Scrollable Uniform Card List */

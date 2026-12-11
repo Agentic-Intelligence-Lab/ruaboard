@@ -5,6 +5,7 @@
 
 const state = {
   runs: [],
+  runFilter: null,
   selectedRunId: null,
   episode: null,
   lastSignature: '',
@@ -20,6 +21,7 @@ let rafId = null;
 let keyframeTimer = null;
 let livePollTimer = null;
 let livePollInFlight = false;
+let episodeRequest = null;
 
 // Authentic Font Awesome 6 Free Solid SVG icon definitions (offline & CSP-safe)
 const FA_ICONS = {
@@ -268,14 +270,44 @@ function buildShell() {
   videoEl.addEventListener('seeked', () => drawVideoFrames());
   videoEl.addEventListener('ended', () => stopPlay());
 
+  const runFilterError = el('span', {
+    id: 'rua-run-filter-error',
+    className: 'rua-run-filter-error',
+    role: 'status',
+  });
+  const runFilter = el('input', {
+    className: 'rua-select rua-run-filter',
+    type: 'search',
+    placeholder: 'Filter tag',
+    'aria-label': 'Filter runs (regex)',
+    'aria-describedby': runFilterError.id,
+    spellcheck: 'false',
+    onInput: (e) => {
+      const input = e.target;
+      try {
+        state.runFilter = input.value ? new RegExp(input.value, 'i') : null;
+      } catch (_) {
+        input.setAttribute('aria-invalid', 'true');
+        runFilterError.textContent = 'Invalid regex';
+        return;
+      }
+      input.removeAttribute('aria-invalid');
+      runFilterError.textContent = '';
+      syncRunSelect();
+    },
+  });
   const runSelect = el('select', {
     className: 'rua-select',
+    'aria-label': 'Episode run',
     onChange: (e) => loadEpisode(e.target.value),
   });
 
   const episodeBlock = el('div', { className: 'rua-episode-block' }, [
-    el('div', { className: 'rua-top-block-head' }, [blockTitle('episode', 'Episode')]),
-    runSelect,
+    el('div', { className: 'rua-top-block-head' }, [
+      blockTitle('episode', 'Episode'),
+      runFilterError,
+    ]),
+    el('div', { className: 'rua-episode-controls' }, [runSelect, runFilter]),
   ]);
 
   const statusHealth = el('div', { className: 'rua-status-health' });
@@ -364,33 +396,48 @@ async function loadRuns() {
   const resp = await fetch('./runs');
   const data = await resp.json();
   state.runs = data.runs || [];
-  dom.runSelect.innerHTML = '';
-
-  if (!state.runs.length) {
-    dom.runSelect.appendChild(el('option', { value: '', text: 'No runs found' }));
-    dom.statusHealth.innerHTML = '';
-    dom.obsContainer.innerHTML = '';
-    dom.obsContainer.appendChild(
-      el('div', {
-        className: 'rua-empty',
-        text: 'No RUA episode data found in current --logdir.',
-      })
-    );
-    return;
-  }
-
-  for (const r of state.runs) {
-    const label = r.display_name || r.run_id;
-    dom.runSelect.appendChild(el('option', { value: r.run_id, text: label }));
-  }
-
-  const target = state.selectedRunId || state.runs[0].run_id;
-  dom.runSelect.value = target;
-  dom.runSelect.title = target;
-  await loadEpisode(target);
+  await syncRunSelect();
 }
 
-function episodeSignature(ep) {
+function syncRunSelect(previousIds) {
+  const filter = state.runFilter;
+  const matchingRuns = filter
+    ? state.runs.filter((r) => filter.test(r.run_id) || filter.test(r.display_name || ''))
+    : state.runs;
+  const options = matchingRuns.map((r) => [r.run_id, r.display_name || r.run_id]);
+  if (!options.length) {
+    options.push(['', state.runs.length ? 'No matching runs' : 'No runs found']);
+  }
+
+  const select = dom.runSelect;
+  const optionsChanged =
+    select.options.length !== options.length ||
+    options.some(([id, label], i) => {
+      const current = select.options[i];
+      return current.value !== id || current.textContent !== label;
+    });
+  if (optionsChanged) {
+    select.replaceChildren(
+      ...options.map(([id, label]) => el('option', { value: id, text: label }))
+    );
+  }
+  select.disabled = !matchingRuns.length;
+
+  const selected = matchingRuns.find((r) => r.run_id === state.selectedRunId);
+  const newRunning = previousIds && matchingRuns.find(
+    (r) => !previousIds.has(r.run_id) && r.status === 'running'
+  );
+  const followNewRun = !episodeRequest &&
+    resolveEpisodeStatus(state.episode?.result).key !== 'running';
+  const nextRun = (followNewRun && newRunning) || selected || newRunning || matchingRuns[0];
+  const target = nextRun?.run_id ?? null;
+  if (select.value !== (target ?? '')) select.value = target ?? '';
+  if (target !== state.selectedRunId || (!target && optionsChanged)) {
+    return loadEpisode(target);
+  }
+}
+
+function episodeSignature(ep, tokenUsage) {
   if (!ep) return '';
   const steps = ep.steps || [];
   const last = steps.length ? steps[steps.length - 1] : null;
@@ -400,6 +447,8 @@ function episodeSignature(ep) {
     ep.meta?.instruction,
     ep.result?.status,
     ep.result?.success,
+    ep.result?.native_steps,
+    tokenUsage,
     steps.length,
     last?.step,
     last?.llm?.action_name,
@@ -411,29 +460,63 @@ function episodeSignature(ep) {
 }
 
 async function loadEpisode(runId) {
-  if (!runId) return;
+  episodeRequest?.abort();
+  episodeRequest = null;
   stopPlay();
   state.selectedRunId = runId;
-  if (dom.runSelect) dom.runSelect.title = runId;
+  dom.runSelect.title = runId ?? '';
   state.selectedStepIdx = 0;
   state.expandedSteps.clear();
+  state.episode = null;
+  state.lastSignature = '';
+  hideTip();
+  dom.modal.classList.remove('open');
+  if (videoEl.hasAttribute('src')) {
+    videoEl.removeAttribute('src');
+    videoEl.load();
+  }
+  renderTopModules();
+  renderLeftPanel();
+  renderRightPanel();
 
-  const resp = await fetch('./episode?' + new URLSearchParams({ run: runId }));
-  if (!resp.ok) return;
-  state.episode = await resp.json();
-  state.lastSignature = episodeSignature(state.episode);
+  const emptyMessage = state.runs.length
+    ? 'No runs match the current filter.'
+    : 'No RUA episode data found in current --logdir.';
+  const message = el('div', {
+    className: 'rua-empty',
+    text: runId ? 'Loading episode…' : emptyMessage,
+  });
+  dom.obsContainer.appendChild(message);
+  if (!runId) return;
+
+  const request = new AbortController();
+  episodeRequest = request;
+  try {
+    const resp = await fetch('./episode?' + new URLSearchParams({ run: runId }), {
+      signal: request.signal,
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const episode = await resp.json();
+    if (request.signal.aborted) return;
+    state.episode = episode;
+  } catch (_) {
+    if (!request.signal.aborted) message.textContent = 'Could not load episode. Retrying…';
+    return;
+  } finally {
+    if (episodeRequest === request) episodeRequest = null;
+  }
+  const tokenUsage = summarizeTokenUsage(state.episode);
+  state.lastSignature = episodeSignature(state.episode, tokenUsage);
 
   const vid = primaryVideo();
   if (vid && vid.url) {
     videoEl.src = vid.url;
     videoEl.load();
-  } else {
-    videoEl.removeAttribute('src');
   }
 
   renderTopModules();
   renderLeftPanel();
-  renderRightPanel();
+  renderRightPanel(tokenUsage);
   const steps = state.episode?.steps || [];
   const st = resolveEpisodeStatus(state.episode?.result);
   const initIdx = st.key === 'running' && steps.length > 0 ? steps.length - 1 : 0;
@@ -461,47 +544,36 @@ async function pollLiveUpdates() {
     const prevIds = new Set(state.runs.map((r) => r.run_id));
     state.runs = freshRuns;
 
-    if (!freshRuns.length) return;
-
-    // Sync dropdown options without disrupting user focus if list changed
-    const curOptIds = Array.from(dom.runSelect.options).map((o) => o.value);
-    const freshIds = freshRuns.map((r) => r.run_id);
-    if (JSON.stringify(curOptIds) !== JSON.stringify(freshIds)) {
-      const prevSelected = state.selectedRunId;
-      dom.runSelect.innerHTML = '';
-      for (const r of freshRuns) {
-        dom.runSelect.appendChild(
-          el('option', { value: r.run_id, text: r.display_name || r.run_id })
-        );
-      }
-      const newlyStarted = freshRuns.find((r) => !prevIds.has(r.run_id) && r.status === 'running');
-      const nextTarget =
-        !prevSelected || !freshIds.includes(prevSelected)
-          ? (newlyStarted || freshRuns[0]).run_id
-          : newlyStarted && resolveEpisodeStatus(state.episode?.result).key !== 'running'
-          ? newlyStarted.run_id
-          : prevSelected;
-      dom.runSelect.value = nextTarget;
-      if (nextTarget !== prevSelected) {
-        await loadEpisode(nextTarget);
-        return;
-      }
+    const selectionUpdate = syncRunSelect(prevIds);
+    if (selectionUpdate) {
+      await selectionUpdate;
+      return;
     }
 
-    if (!state.selectedRunId) return;
-    const activeRunSummary = freshRuns.find((r) => r.run_id === state.selectedRunId);
-    const curStatus = resolveEpisodeStatus(state.episode?.result).key;
-    if (curStatus !== 'running' && activeRunSummary && activeRunSummary.status !== 'running') {
-      const curStepsLen = (state.episode?.steps || []).length;
-      if (activeRunSummary.decisions === curStepsLen) return;
+    const runId = state.selectedRunId;
+    if (!runId || episodeRequest) return;
+    const episode = state.episode;
+    if (!episode) {
+      await loadEpisode(runId);
+      return;
     }
+    const activeRunSummary = freshRuns.find((r) => r.run_id === runId);
+    const curStatus = resolveEpisodeStatus(episode.result).key;
+    if (
+      curStatus !== 'running' && activeRunSummary?.status === curStatus &&
+      activeRunSummary.decisions === (episode.steps || []).length &&
+      activeRunSummary.native_steps === (episode.result?.native_steps ?? 0) &&
+      activeRunSummary.total_tokens === (episode.result?.total_tokens ?? 0)
+    ) return;
 
-    const epResp = await fetch('./episode?' + new URLSearchParams({ run: state.selectedRunId }));
+    const epResp = await fetch('./episode?' + new URLSearchParams({ run: runId }));
     if (!epResp.ok) return;
     const freshEp = await epResp.json();
-    const newSig = episodeSignature(freshEp);
+    if (episode !== state.episode || runId !== state.selectedRunId) return;
+    const tokenUsage = summarizeTokenUsage(freshEp);
+    const newSig = episodeSignature(freshEp, tokenUsage);
     if (newSig !== state.lastSignature) {
-      applyLiveEpisodeUpdate(freshEp, newSig);
+      applyLiveEpisodeUpdate(freshEp, newSig, tokenUsage);
     }
   } catch (_) {
     // Ignore transient network errors during live polling
@@ -510,7 +582,7 @@ async function pollLiveUpdates() {
   }
 }
 
-function applyLiveEpisodeUpdate(freshEp, newSig) {
+function applyLiveEpisodeUpdate(freshEp, newSig, tokenUsage) {
   const oldSteps = state.episode?.steps || [];
   const newSteps = freshEp.steps || [];
   const wasFollowingLatest =
@@ -540,12 +612,10 @@ function applyLiveEpisodeUpdate(freshEp, newSig) {
   // 4. Update right panel model header & append new step cards without losing expanded state
   const list = document.getElementById('rua-card-list');
   if (!list || newSteps.length < oldSteps.length) {
-    renderRightPanel();
+    renderRightPanel(tokenUsage);
   } else {
-    const oldHeader = dom.rightCol.querySelector('.rua-model-header');
-    if (oldHeader) {
-      oldHeader.replaceWith(buildModelHeader(freshEp.meta || {}));
-    }
+    dom.rightCol.querySelector('.rua-model-left').replaceWith(buildModelIdentity(freshEp.meta || {}));
+    updateTokenReport(tokenUsage);
     const waitingEl = list.querySelector('.rua-live-waiting');
     if (waitingEl && newSteps.length > 0) waitingEl.remove();
 
@@ -604,6 +674,7 @@ function renderTopModules() {
   dom.statusHealth.innerHTML = '';
   const taskContent = document.getElementById('rua-task-content');
   if (taskContent) taskContent.innerHTML = '';
+  requestAnimationFrame(syncTopRowHeight);
 
   const ep = state.episode;
   if (!ep) return;
@@ -618,22 +689,29 @@ function renderTopModules() {
   ]);
 
   const totalSteps = steps.length;
+  const envSteps = res.native_steps;
   const errCount = steps.filter((s) => s.execution && s.execution.ok === false).length;
   const okCount = Math.max(0, totalSteps - errCount);
   const okPct = totalSteps > 0 ? Math.round((okCount / totalSteps) * 100) : 0;
 
+  const separator = () => el('span', { className: 'rua-stat-sep', text: '|', 'aria-hidden': 'true' });
   dom.statusHealth.append(
     el('div', { className: 'rua-status-cell' }, [statusBadge]),
-    el('span', { className: 'rua-stat-sep', text: '|' }),
-    el('div', { className: 'rua-status-cell' }, [
-      el('span', { className: 'rua-stat-key', text: 'Global Steps:' }),
+    separator(),
+    el('div', { className: 'rua-status-cell rua-status-steps' }, [
+      el('span', { className: 'rua-stat-key', text: 'Global Steps' }),
       el('span', { className: 'rua-stat-val', text: String(totalSteps) }),
     ]),
-    el('span', { className: 'rua-stat-sep', text: '|' }),
+    separator(),
+    el('div', { className: 'rua-status-cell rua-status-steps' }, [
+      el('span', { className: 'rua-stat-key', text: 'Env Steps' }),
+      el('span', { className: 'rua-stat-val', text: String(envSteps ?? '—') }),
+    ]),
+    separator(),
     el(
       'div',
       {
-        className: 'rua-status-cell',
+        className: 'rua-status-cell rua-status-summary',
         title: `${okCount}/${totalSteps} steps succeeded (${okPct}%) · ${errCount} errors`,
       },
       [
@@ -658,8 +736,6 @@ function renderTopModules() {
     const fullDescription = [instruction, ...reqs].filter(Boolean).join(' ');
     taskContent.appendChild(el('p', { className: 'rua-task-text', text: fullDescription }));
   }
-
-  requestAnimationFrame(syncTopRowHeight);
 }
 
 // ======================================================================
@@ -1044,7 +1120,90 @@ function drawVideoFrames() {
 // RIGHT PANEL: Brand Icon + Concrete Model Name + Fixed-Size Cards
 // ======================================================================
 
-function buildModelHeader(meta) {
+const exactTokenFormat = new Intl.NumberFormat('en-US');
+const thousandsTokenFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const fractionalTokenFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
+const tokenShareFormat = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 2 });
+
+function formatTokenCount(count) {
+  if (!count) return '—';
+  const format = count < 1000 ? fractionalTokenFormat : thousandsTokenFormat;
+  return `${format.format(count / 1000)}K`;
+}
+
+function describeTokenShare(name, count, total) {
+  return `${name}: ${exactTokenFormat.format(count)} (${tokenShareFormat.format(count / total)})`;
+}
+
+function tokenCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+function summarizeTokenUsage(ep) {
+  const totals = {
+    total_tokens: 0,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+  };
+  for (const { llm } of ep.steps || []) {
+    const usage = llm?.usage;
+    if (!usage) continue;
+    const input = tokenCount(usage.prompt_tokens);
+    const output = tokenCount(usage.completion_tokens);
+    const turnTotal = tokenCount(usage.total_tokens) || input + output;
+    totals.total_tokens = Math.max(
+      totals.total_tokens + turnTotal,
+      tokenCount(usage.cumulative_tokens)
+    );
+    totals.prompt_tokens += input;
+    totals.completion_tokens += output;
+  }
+  for (const key of Object.keys(totals)) {
+    totals[key] = tokenCount(ep.result?.[key]) || totals[key];
+  }
+  return totals;
+}
+
+function updateTokenReport(usage) {
+  const report = dom.rightCol.querySelector('.rua-token-report');
+  const total = usage.total_tokens;
+  const label = report.querySelector('.rua-token-count');
+  label.textContent = formatTokenCount(total);
+  label.title = total ? `${exactTokenFormat.format(total)} total tokens` : 'Total token count unavailable.';
+
+  const input = usage.prompt_tokens;
+  const output = usage.completion_tokens;
+  const counted = input + output;
+  const distribution = report.querySelector('.rua-token-distribution');
+  distribution.hidden = !counted;
+  if (!counted) return;
+
+  const descriptions = ['Share of reported input and output tokens'];
+  const sections = [];
+  for (const [direction, name, count] of [['input', 'Input', input], ['output', 'Output', output]]) {
+    const side = report.querySelector(`.rua-token-${direction}-label`);
+    side.querySelector('.rua-token-direction-count').textContent = formatTokenCount(count);
+    const detail = count
+      ? describeTokenShare(name, count, counted)
+      : `${name} token count unavailable.`;
+    side.title = detail;
+    descriptions.push(detail);
+    if (!count) continue;
+    sections.push(el('span', {
+      className: `rua-token-segment rua-token-${direction}`,
+      title: detail,
+      style: { flexGrow: String(count) },
+    }));
+  }
+  const axis = report.querySelector('.rua-token-axis');
+  const description = descriptions.join('\n');
+  axis.title = description;
+  axis.setAttribute('aria-label', description);
+  axis.replaceChildren(...sections);
+}
+
+function buildModelIdentity(meta) {
   const mInfo = resolveModelInfo(meta.model);
   const effort = resolveReasoningEffort(meta);
 
@@ -1069,28 +1228,49 @@ function buildModelHeader(meta) {
     ]
   );
 
-  // Left-to-right: [Brand Icon] [Model Name] [Reasoning Effort Icon] [Reasoning Effort]
-  return el('div', { className: 'rua-model-header' }, [
-    el('div', { className: 'rua-model-left' }, [
-      iconTile,
-      el('span', {
-        className: 'rua-model-title',
-        text: mInfo.displayModel,
-        title: meta.model || '',
-      }),
-      effortChip,
-    ]),
+  return el('div', { className: 'rua-model-left' }, [
+    iconTile,
+    el('span', {
+      className: 'rua-model-title',
+      text: mInfo.displayModel,
+      title: meta.model || '',
+    }),
+    effortChip,
   ]);
 }
 
-function renderRightPanel() {
+function renderRightPanel(tokenUsage) {
   dom.rightCol.innerHTML = '';
   const ep = state.episode;
   if (!ep) return;
 
-  const meta = ep.meta || {};
   const steps = ep.steps || [];
-  const header = buildModelHeader(meta);
+  const tokenReport = el('div', { className: 'rua-token-report' }, [
+    svgEl('svg', { class: 'rua-token-icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' }, [
+      svgEl('ellipse', { cx: 12, cy: 6, rx: 8, ry: 3.5 }),
+      svgEl('path', { d: 'M4 6v11c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V6M4 11.5c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5' }),
+    ]),
+    el('span', { className: 'rua-token-label', text: 'Tokens' }),
+    el('span', { className: 'rua-token-count' }),
+    el('div', { className: 'rua-token-distribution', hidden: true }, [
+      el('span', { className: 'rua-token-input-label' }, [
+        'In ', el('span', { className: 'rua-token-direction-count' }),
+      ]),
+      el('div', { className: 'rua-token-axis', role: 'img' }),
+      el('span', { className: 'rua-token-output-label' }, [
+        'Out ', el('span', { className: 'rua-token-direction-count' }),
+      ]),
+    ]),
+  ]);
+  const header = el('div', {
+    className: 'rua-model-header',
+    role: 'region',
+    'aria-label': 'Model and token usage',
+    tabindex: 0,
+  }, [
+    buildModelIdentity(ep.meta || {}),
+    tokenReport,
+  ]);
 
   const list = el('div', { className: 'rua-card-list', id: 'rua-card-list' });
   if (steps.length === 0) {
@@ -1107,6 +1287,7 @@ function renderRightPanel() {
   }
 
   dom.rightCol.append(header, list);
+  updateTokenReport(tokenUsage);
 }
 
 // ======================================================================
@@ -1612,7 +1793,7 @@ function zoomCamera(slot, title, isDepth) {
 
 function bindShortcuts() {
   window.addEventListener('keydown', (e) => {
-    if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+    if (e.target?.matches?.('input, textarea, select, .rua-model-header')) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       stepBy(-1);
